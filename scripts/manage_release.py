@@ -86,6 +86,9 @@ def desired_state(args, stack, root, current, result):
                 state.stop("destination_conflict", state.AGENTS, "Reconcile the existing instructions before installation.")
             preflight.require_text(suffix.raw, "project", state.AGENTS)
     else:
+        for path, actual in observe_dirs(root, current["created"]).items():
+            if actual != current["created"][path]:
+                state.stop("file_drift", path, "Reconcile the replaced or missing owned directory.")
         suffix = state.original_from_live(root, current["original"], current)
 
     before = state.file_map(current, suffix)
@@ -137,12 +140,46 @@ def desired_state(args, stack, root, current, result):
     required = state.parents({state.STATE, *desired["files"]})
     existing = observe_dirs(root, required)
     previously_created = set(current["created"]) if current else set()
-    created = {path for path, info in existing.items() if info is None or path in previously_created}
+    created = {path: token for path, token in existing.items() if token is None or path in previously_created}
     proposed = {"schema_version": state.FORMAT, "identity": identity(root), "original": state.identify(suffix),
                 "active": desired, "prior": current["active"] if current and action == "upgrade" else None,
-                "created": state.ordered_paths(created)}
-    state.validate_receipt(proposed, identity(root))
+                "created": created}
+    state.validate_receipt(proposed, identity(root), preview=True)
     return before, proposed, suffix, binding
+
+
+def receipt_paths(receipt):
+    return set(receipt["active"]["files"]) | {state.STATE} if receipt else set()
+
+
+def slot_names(paths):
+    return {path: f"directory-{index}" for index, path in enumerate(state.ordered_paths(paths))}
+
+
+def journal_slots(value):
+    before, after = value["before"], value["after"]
+    directories = value["directories"]
+    expected = state.parents(receipt_paths(before) | receipt_paths(after))
+    if (not isinstance(directories, dict) or set(directories) != expected
+            or any(token is not None and not state.valid_identity(token) for token in directories.values())
+            or any(directories[path] is None for path in state.parents(receipt_paths(before)))):
+        raise ValueError
+    staged = value["staged"]
+    available = {path for path in state.parents(receipt_paths(after)) if directories[path] is None}
+    if (not isinstance(staged, dict) or set(staged) != available
+            or not all(state.valid_identity(token) for token in staged.values())):
+        raise ValueError
+    for receipt, expected_dirs in ((before, directories), (after, directories | staged)):
+        if receipt and any(token != expected_dirs[path] for path, token in receipt["created"].items()):
+            raise ValueError
+    return slot_names(staged)
+
+
+def check_journal_dirs(root, value):
+    recorded = value["directories"] | value["staged"]
+    for path, live in observe_dirs(root, recorded).items():
+        if live is not None and live != recorded[path]:
+            state.stop("file_drift", path, "Reconcile the changed directory before recovery.")
 
 
 def load_journal(root):
@@ -150,14 +187,14 @@ def load_journal(root):
     if info is None:
         return None
     try:
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_dev != os.fstat(root).st_dev or stat.S_IMODE(info.st_mode) != 0o700):
             raise ValueError
         with releases.open_directory(state.JOURNAL, state.JOURNAL, root) as directory:
-            if not {RECORD} <= set(os.listdir(directory)) <= {RECORD, SCRATCH}:
-                raise ValueError
+            state.check_plain_metadata(directory, state.JOURNAL)
             record = state.read_file(directory, RECORD)
             value = releases.parse_json(record.raw, RECORD)
-            state.exact_keys(value, ("schema_version", "identity", "before", "after"))
+            state.exact_keys(value, ("schema_version", "identity", "before", "after", "directories", "staged"))
             if (value["schema_version"] != state.FORMAT or value["identity"] != identity(root)
                     or state.File(state.encoded(value), 0o600) != record or value["before"] == value["after"]):
                 raise ValueError
@@ -166,6 +203,16 @@ def load_journal(root):
                     state.validate_receipt(receipt, identity(root))
             if value["before"] and value["after"] and value["before"]["original"] != value["after"]["original"]:
                 raise ValueError
+            slots = journal_slots(value)
+            if not {RECORD} <= set(os.listdir(directory)) <= {RECORD, SCRATCH, *slots.values()}:
+                raise ValueError
+            for path, slot in slots.items():
+                entry = preflight.entry(directory, slot, "project")
+                if entry is None:
+                    continue
+                with releases.open_directory(slot, state.JOURNAL, directory) as child:
+                    if identity(child) != value["staged"][path] or os.listdir(child):
+                        raise ValueError
             scratch = preflight.entry(directory, SCRATCH, "project")
             if scratch is not None and (not stat.S_ISREG(scratch.st_mode) or scratch.st_uid != os.geteuid() or scratch.st_nlink != 1):
                 raise ValueError
@@ -176,6 +223,7 @@ def load_journal(root):
 
 def recovery(root, current, journal):
     before, after = journal["before"], journal["after"]
+    check_journal_dirs(root, journal)
     if current != before and current != after:
         state.stop("journal_invalid", state.STATE, "The receipt does not match the journal commit boundary.")
     original = (before or after)["original"]
@@ -195,17 +243,17 @@ def recovery(root, current, journal):
     return actual, (resulting if committed else initial), (before if committed else after), current
 
 
-def make_dirs(root, paths):
-    for path in state.ordered_paths(paths):
+def publish_dirs(root, stage, record):
+    for path, slot in slot_names(record["staged"]).items():
         with preflight.at_path(root, path, "project") as (parent, name):
             if parent is None or os.fstat(parent).st_dev != os.fstat(root).st_dev:
                 state.stop("unsafe_path", path, "Use directories on the project filesystem.")
-            info = preflight.lookup(parent, name, "project", path)
-            if info is None:
-                os.mkdir(name, 0o700 if path == ".andes" else 0o755, dir_fd=parent)
-                os.fsync(parent)
-            elif not stat.S_ISDIR(info.st_mode) or info.st_dev != os.fstat(root).st_dev:
-                state.stop("unsafe_path", path, "Use ordinary directories on the project filesystem.")
+            if preflight.lookup(parent, name, "project", path) is not None:
+                state.stop("destination_conflict", path, "The new directory is already occupied.")
+            os.rename(slot, name, src_dir_fd=stage, dst_dir_fd=parent)
+            os.fsync(parent)
+            os.fsync(stage)
+            checkpoint("directory-published")
 
 
 def write_staged(directory, name, file):
@@ -213,7 +261,10 @@ def write_staged(directory, name, file):
     with os.fdopen(fd, "wb") as stream:
         stream.write(file.raw)
         stream.flush()
+        if os.fstat(stream.fileno()).st_gid != file.gid:
+            os.fchown(stream.fileno(), -1, file.gid)
         os.fchmod(stream.fileno(), file.mode)
+        state.check_plain_metadata(stream.fileno(), state.JOURNAL)
         os.fsync(stream.fileno())
     os.fsync(directory)
 
@@ -228,6 +279,7 @@ def apply_file(root, stage, path, before, after):
             os.unlink(name, dir_fd=parent)
         else:
             write_staged(stage, SCRATCH, after)
+            checkpoint("scratch-ready")
             if state.read_file(root, path) != before:
                 state.stop("file_drift", path, "The expected state changed during staging.")
             os.replace(SCRATCH, name, src_dir_fd=stage, dst_dir_fd=parent)
@@ -236,14 +288,14 @@ def apply_file(root, stage, path, before, after):
 
 
 def apply_files(root, stage, before, after, paths):
-    make_dirs(root, state.parents({path for path in paths if after.get(path) is not None}))
     for path in sorted(paths):
         if before.get(path) != after.get(path):
             apply_file(root, stage, path, before.get(path), after.get(path))
             checkpoint("file-replaced")
 
 
-def finish_journal(root, stage, obsolete_dirs):
+def finish_journal(root, stage, record, obsolete_dirs):
+    check_journal_dirs(root, record)
     for path in reversed(state.ordered_paths(obsolete_dirs)):
         with preflight.at_path(root, path, "project") as (parent, name):
             if parent is None or preflight.lookup(parent, name, "project", path) is None:
@@ -253,6 +305,10 @@ def finish_journal(root, stage, obsolete_dirs):
                     continue  # Shared directory may now contain unrelated project files.
             os.rmdir(name, dir_fd=parent)
             os.fsync(parent)
+    for slot in slot_names(record["staged"]).values():
+        if preflight.entry(stage, slot, "project") is not None:
+            os.rmdir(slot, dir_fd=stage)
+    os.fsync(stage)
     checkpoint("cleanup")
     retired = ".andes-stage-" + uuid.uuid4().hex
     if preflight.entry(root, retired, "project") is not None:
@@ -265,33 +321,62 @@ def finish_journal(root, stage, obsolete_dirs):
     os.fsync(root)
 
 
-def transact(root, current, proposed, before, after, obsolete_dirs):
+def transact(root, current, proposed, before, after, plan, obsolete_dirs):
     temporary = ".andes-stage-" + uuid.uuid4().hex
     os.mkdir(temporary, 0o700, dir_fd=root)
     with releases.open_directory(temporary, state.JOURNAL, root) as stage:
-        record = {"schema_version": state.FORMAT, "identity": identity(root), "before": current, "after": proposed}
+        state.check_plain_metadata(stage, state.JOURNAL)
+        directories = plan["directories"]
+        staged = {}
+        needed = {path for path in state.parents(receipt_paths(proposed)) if directories[path] is None}
+        for path, slot in slot_names(needed).items():
+            os.mkdir(slot, 0o700 if path == ".andes" else 0o755, dir_fd=stage)
+            with releases.open_directory(slot, state.JOURNAL, stage) as child:
+                state.check_plain_metadata(child, state.JOURNAL)
+                staged[path] = identity(child)
+                os.fsync(child)
+        if proposed is not None:
+            proposed = {**proposed, "created": {path: staged.get(path, token)
+                                              for path, token in proposed["created"].items()}}
+            state.validate_receipt(proposed, identity(root))
+            after = {**after, state.STATE: state.receipt_file(proposed)}
+        record = {"schema_version": state.FORMAT, "identity": identity(root), "before": current, "after": proposed,
+                  "directories": directories, "staged": staged}
+        journal_slots(record)
         write_staged(stage, RECORD, state.File(state.encoded(record), 0o600))
         checkpoint("staged")
         preflight.reject_present(root, (state.JOURNAL,), "project", "recovery_required", "Preview recovery for the pending transaction.")
         os.rename(temporary, state.JOURNAL, src_dir_fd=root, dst_dir_fd=root)
         os.fsync(root)
         checkpoint("published")
+        publish_dirs(root, stage, record)
         apply_files(root, stage, before, after, (before.keys() | after.keys()) - {state.STATE})
         state.observe(root, {path: after.get(path) for path in (before.keys() | after.keys()) - {state.STATE}}, {})
         checkpoint("before-commit")
         apply_file(root, stage, state.STATE, before[state.STATE], after[state.STATE])
         checkpoint("after-commit")
-        finish_journal(root, stage, obsolete_dirs)
+        finish_journal(root, stage, record, obsolete_dirs)
 
 
-def apply_recovery(root, actual, desired, obsolete_dirs):
+def scratch_identity(stage):
+    info = preflight.entry(stage, SCRATCH, "project")
+    if info is None:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+        state.stop("journal_invalid", state.JOURNAL, "Reconcile the journal scratch file before recovery.")
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_gid, info.st_mode]
+
+
+def apply_recovery(root, actual, desired, record, obsolete_dirs, scratch):
     with releases.open_directory(state.JOURNAL, state.JOURNAL, root) as stage:
-        if preflight.entry(stage, SCRATCH, "project") is not None:
+        if scratch_identity(stage) != scratch:
+            state.stop("approval_stale", state.JOURNAL, "Preview again to approve the current recovery state.")
+        if scratch is not None:
             os.unlink(SCRATCH, dir_fd=stage)
             os.fsync(stage)
         apply_files(root, stage, actual, desired, (actual.keys() | desired.keys()) - {state.STATE})
         state.observe(root, {path: desired.get(path) for path in actual.keys() | desired.keys()}, {})
-        finish_journal(root, stage, obsolete_dirs)
+        finish_journal(root, stage, record, obsolete_dirs)
 
 
 def build_plan(args, result, root, current, proposed, before, after, binding, journal, obsolete):
@@ -300,13 +385,16 @@ def build_plan(args, result, root, current, proposed, before, after, binding, jo
     return {"action": args.action, "project": str(args.project), "project_identity": identity(root),
             "host": result["host"], "inputs": binding, "approval_required": True,
             "receipt_before": state.identify(state.receipt_file(current)),
-            "receipt_after": state.identify(state.receipt_file(proposed)),
+            "receipt_after_template": state.identify(state.receipt_file(proposed)),
+            "allocates_directory_ids": state.ordered_paths(
+                path for path, token in proposed["created"].items() if token is None
+            ) if proposed else [],
             "journal_sha256": preflight.digest(state.encoded(journal)) if journal else None,
             "directories": dirs, "prune_if_empty": state.ordered_paths(obsolete),
             "destinations": {path: state.identify(before.get(path)) for path in sorted(paths)},
             "operations": [{"path": path, "before": state.identify(before.get(path)),
                             "after": state.identify(after.get(path))}
-                           for path in sorted(paths) if before.get(path) != after.get(path)],
+                           for path in sorted(paths - {state.STATE}) if before.get(path) != after.get(path)],
             "release": proposed["active"]["release"] if proposed else None,
             "manifest_sha256": proposed["active"]["manifest_sha256"] if proposed else None,
             "profiles": proposed["active"]["profiles"] if proposed else []}
@@ -335,21 +423,28 @@ def execute(args, result):
                 abandoned = proposed = current
             else:
                 before, after, abandoned, proposed = recovery(root, current, journal)
+                with releases.open_directory(state.JOURNAL, state.JOURNAL, root) as directory:
+                    binding["scratch"] = scratch_identity(directory)
         else:
             before, proposed, suffix, binding = desired_state(args, stack, root, current, result)
             abandoned = current
             after = state.file_map(proposed, suffix)
             state.observe(root, before, after)
         obsolete = set(abandoned["created"] if abandoned else ()) - set(proposed["created"] if proposed else ())
+        if os.geteuid() != 0:
+            allowed_groups = {os.getegid(), *os.getgroups()}
+            for path, file in after.items():
+                if file is not None and file != before.get(path) and file.gid not in allowed_groups:
+                    state.stop("unsupported_metadata", path, "Use a project operator able to preserve this file's group.")
         plan = build_plan(args, result, root, current, proposed, before, after, binding, journal, obsolete)
         digest = preflight.digest(state.encoded(plan))
         if args.mode == "apply":
             if not hmac.compare_digest(args.approve_plan_sha256, digest):
                 state.stop("approval_stale", ".", "Preview again and approve the regenerated plan digest.")
             if journal is not None:
-                apply_recovery(root, before, after, obsolete)
+                apply_recovery(root, before, after, journal, obsolete, binding["scratch"])
             elif current != proposed:
-                transact(root, current, proposed, before, after, obsolete)
+                transact(root, current, proposed, before, after, plan, obsolete)
         result.update(plan=plan, plan_sha256=digest)
 
 

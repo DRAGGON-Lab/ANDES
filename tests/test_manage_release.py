@@ -63,6 +63,10 @@ class ManagedInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
         if mode == "preview" or expected == 1:
             self.assertEqual(before, snapshot(self.root))
+        self.assertEqual({path: details for path, details in snapshot(self.root).items()
+                          if path.parts and path.parts[0] != self.project.name},
+                         {path: details for path, details in before.items()
+                          if path.parts and path.parts[0] != self.project.name})
         self.assertEqual((snapshot(self.home), snapshot(self.project / ".agents/skills/local"),
                           (self.project / "notes.md").read_bytes()), self.protected)
         if fault:
@@ -168,7 +172,7 @@ class ManagedInstallTests(unittest.TestCase):
 
     def test_process_interruptions_recover_last_commit(self):
         for fault, committed in (("staged", False), ("published", False), ("file-replaced", False),
-                                 ("before-commit", False), ("after-commit", True), ("cleanup", True)):
+                                 ("scratch-ready", False), ("before-commit", False), ("after-commit", True), ("cleanup", True)):
             with self.subTest(fault=fault):
                 self.apply("install")
                 old = (self.project / SKILL).read_bytes()
@@ -182,6 +186,69 @@ class ManagedInstallTests(unittest.TestCase):
                 self.apply("recover")
                 self.apply("uninstall")
                 shutil.rmtree(source[0])
+
+    def test_replaced_directory_does_not_inherit_ownership(self):
+        self.apply("install")
+        bundle = (self.project / SKILL).parent
+        backup = self.root / "original-bundle"
+        bundle.rename(backup)
+        shutil.copytree(backup, bundle)
+        report = self.run_command("preview", "uninstall", expected=1)
+        self.assertEqual(report["findings"][0]["code"], "file_drift")
+
+    def test_recovery_preserves_a_directory_created_after_journal_publication(self):
+        self.apply("install", fault="published")
+        foreign = self.project / ".agents/skills/test-verify"
+        foreign.mkdir()
+        report = self.run_command("preview", "recover", expected=1)
+        self.assertEqual(report["findings"][0]["code"], "file_drift")
+        self.assertTrue(foreign.is_dir())
+
+    def test_recovery_approval_binds_scratch_and_directory_publication(self):
+        self.apply("install", fault="directory-published")
+        self.apply("recover")
+        self.assertFalse((self.project / ".andes").exists())
+        self.apply("install")
+        self.apply("upgrade", source=self.make_upgrade(), fault="scratch-ready")
+        approved = self.run_command("preview", "recover")
+        scratch = self.project / JOURNAL / "scratch"
+        scratch.write_bytes(scratch.read_bytes() + b" changed after approval")
+        self.run_command("apply", "recover", "--approve-plan-sha256", approved["plan_sha256"], expected=1)
+        self.assertTrue(scratch.exists())
+
+    def test_original_group_is_preserved(self):
+        groups = set(os.getgroups()) - {os.getegid()}
+        if not groups:
+            self.skipTest("another group is unavailable")
+        agents = self.project / "AGENTS.md"
+        agents.write_bytes(b"Local instructions\n")
+        group = min(groups)
+        os.chown(agents, -1, group)
+        self.apply("install", *self.review_flags())
+        self.assertEqual(agents.stat().st_gid, group)
+        self.apply("uninstall")
+        self.assertEqual(agents.stat().st_gid, group)
+
+    def test_extended_instruction_metadata_refuses_install(self):
+        agents = self.project / "AGENTS.md"
+        agents.write_bytes(b"Local instructions\n")
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/xattr", "-w", "org.andes.synthetic", "sentinel", str(agents)], check=True)
+        elif hasattr(os, "setxattr"):
+            try:
+                os.setxattr(agents, "user.andes.synthetic", b"sentinel")
+            except OSError as error:
+                self.skipTest(str(error))
+        else:
+            self.skipTest("extended attributes are unavailable")
+        report = self.run_command("preview", "install", expected=1)
+        self.assertEqual(report["findings"][0]["code"], "unsupported_metadata")
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/xattr", "-d", "org.andes.synthetic", str(agents)], check=True)
+            subprocess.run(["/bin/chmod", "+a", "everyone deny write", str(agents)], check=True)
+            self.addCleanup(subprocess.run, ["/bin/chmod", "-N", str(agents)], check=True)
+            report = self.run_command("preview", "install", expected=1)
+            self.assertEqual(report["findings"][0]["code"], "unsupported_metadata")
 
     def test_recovery_refuses_unexpected_edits(self):
         self.apply("install")

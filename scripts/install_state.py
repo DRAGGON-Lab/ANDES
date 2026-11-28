@@ -1,11 +1,15 @@
 """Validated ownership records and filesystem observations for the installer."""
 import base64
-from dataclasses import dataclass
+import ctypes
+from dataclasses import dataclass, field
+import errno
+from functools import cache
 import json
 import os
 from pathlib import PurePosixPath
 import re
 import stat
+import sys
 
 import preflight as checks
 import resolve_release as releases
@@ -30,13 +34,41 @@ def encoded(value):
 class File:
     raw: bytes
     mode: int = 0o644
+    gid: int = field(default_factory=os.getegid)
 
     def identity(self):
-        return {"sha256": checks.digest(self.raw), "mode": self.mode}
+        return {"sha256": checks.digest(self.raw), "mode": self.mode, "gid": self.gid}
 
 
 def identify(file):
     return file.identity() if file is not None else None
+
+
+@cache
+def darwin_metadata():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.flistxattr.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+    libc.flistxattr.restype = ctypes.c_ssize_t
+    libc.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
+    libc.acl_get_fd_np.restype = ctypes.c_void_p
+    libc.acl_free.argtypes = (ctypes.c_void_p,)
+    libc.acl_free.restype = ctypes.c_int
+    return libc
+
+
+def check_plain_metadata(fd, path):
+    if sys.platform == "darwin":
+        libc = darwin_metadata()
+        attrs = libc.flistxattr(fd, None, 0, 0)
+        acl = libc.acl_get_fd_np(fd, 0x100)  # Darwin ACL_TYPE_EXTENDED.
+        acl_error = ctypes.get_errno()
+        if acl:
+            libc.acl_free(acl)
+        unsupported = attrs != 0 or bool(acl) or acl_error != errno.ENOENT or bool(os.fstat(fd).st_flags)
+    else:
+        unsupported = not hasattr(os, "listxattr") or bool(os.listxattr(fd))
+    if unsupported:
+        stop("unsupported_metadata", path, "Use files with ordinary permissions and no extended attributes, ACLs or flags.")
 
 
 def read_file(root, path):
@@ -52,7 +84,8 @@ def read_file(root, path):
             opened = os.fstat(stream.fileno())
             if not os.path.samestat(info, opened):
                 stop("file_drift", path, "The file changed while reading.")
-            return File(stream.read(), stat.S_IMODE(opened.st_mode))
+            check_plain_metadata(stream.fileno(), path)
+            return File(stream.read(), stat.S_IMODE(opened.st_mode), opened.st_gid)
 
 
 def parents(files):
@@ -86,7 +119,7 @@ def collision_free(paths):
 
 
 def generation_files(generation):
-    return {path: File(base64.b64decode(item["data"], validate=True)) for path, item in generation["files"].items()}
+    return {path: File(base64.b64decode(item["data"], validate=True), gid=item["gid"]) for path, item in generation["files"].items()}
 
 
 def generation(resolution, files, prefix, suffix):
@@ -94,7 +127,7 @@ def generation(resolution, files, prefix, suffix):
         **{key: resolution[key] for key in ("release", "source", "manifest_sha256", "profiles")},
         "prefix": prefix.decode("utf-8"),
         "agents_sha256": checks.digest(prefix + (suffix.raw if suffix else b"")),
-        "files": {path: {"data": base64.b64encode(file.raw).decode("ascii"), "sha256": checks.digest(file.raw)}
+        "files": {path: {"data": base64.b64encode(file.raw).decode("ascii"), "sha256": checks.digest(file.raw), "gid": file.gid}
                   for path, file in files.items()},
     }
 
@@ -133,31 +166,43 @@ def validate_generation(value):
     if not collision_free(set(files)) or not all(safe_payload_path(path) for path in files):
         raise ValueError
     for item in files.values():
-        exact_keys(item, ("data", "sha256"))
+        exact_keys(item, ("data", "sha256", "gid"))
         require_digest(item["sha256"])
+        validate_gid(item["gid"])
         if checks.digest(base64.b64decode(item["data"], validate=True)) != item["sha256"]:
             raise ValueError
     if any(f".agents/skills/{name}/SKILL.md" not in files for name in bundles(files)):
         raise ValueError
 
 
-def validate_receipt(value, identity):
+def validate_gid(gid):
+    if type(gid) is not int or not 0 <= gid < 2**32 - 1:
+        raise ValueError
+
+
+def valid_identity(value):
+    return isinstance(value, list) and len(value) == 2 and all(type(part) is int and part >= 0 for part in value)
+
+
+def validate_receipt(value, identity, *, preview=False):
     exact_keys(value, ("schema_version", "identity", "original", "active", "prior", "created"))
     if value["schema_version"] != FORMAT or value["identity"] != identity:
         raise ValueError
     original = value["original"]
     if original is not None:
-        exact_keys(original, ("sha256", "mode"))
+        exact_keys(original, ("sha256", "mode", "gid"))
         require_digest(original["sha256"])
+        validate_gid(original["gid"])
         if type(original["mode"]) is not int or not 0 <= original["mode"] <= 0o777:
             raise ValueError
     validate_generation(value["active"])
     if value["prior"] is not None:
         validate_generation(value["prior"])
     created = value["created"]
-    if not isinstance(created, list) or created != ordered_paths(set(created)) or not set(created) <= parents(
-        {STATE, *value["active"]["files"]}
-    ) or ".andes" not in created:
+    if (not isinstance(created, dict) or not set(created) <= parents({STATE, *value["active"]["files"]})
+            or ".andes" not in created or any(
+                not valid_identity(token) and not (preview and token is None) for token in created.values()
+            )):
         raise ValueError
 
 
@@ -170,6 +215,9 @@ def load_receipt(root, identity):
     if file is None:
         return None
     try:
+        namespace = checks.entry(root, ".andes", "project")
+        if namespace.st_uid != os.geteuid() or stat.S_IMODE(namespace.st_mode) != 0o700:
+            raise ValueError
         value = releases.parse_json(file.raw, STATE)
         validate_receipt(value, identity)
         if receipt_file(value) != file:
@@ -181,7 +229,7 @@ def load_receipt(root, identity):
 
 def managed_instructions(generation, suffix):
     raw = generation["prefix"].encode() + (suffix.raw if suffix is not None else b"")
-    file = File(raw, suffix.mode if suffix is not None else 0o644)
+    file = File(raw) if suffix is None else File(raw, suffix.mode, suffix.gid)
     if file.identity()["sha256"] != generation["agents_sha256"] or len(raw) > checks.INSTRUCTION_BUDGET:
         stop("ownership_invalid", AGENTS, "The receipt cannot reproduce recorded instructions.")
     return file
@@ -198,7 +246,7 @@ def original_from_live(root, original, before, after=None):
         prefix = active["prefix"].encode()
         if live is None or not live.raw.startswith(prefix):
             continue
-        suffix = File(live.raw[len(prefix):], live.mode) if original is not None else None
+        suffix = File(live.raw[len(prefix):], live.mode, live.gid) if original is not None else None
         if identify(suffix) == original and live == managed_instructions(active, suffix):
             return suffix
     stop("file_drift", AGENTS, "Reconcile the project instructions with their recorded bytes and mode.")
