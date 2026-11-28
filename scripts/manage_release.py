@@ -492,7 +492,8 @@ def build_plan(args, result, root, current, proposed, before, after, binding, jo
     dirs = observe_dirs(root, state.parents(paths) | obsolete, owned)
     if not journal and current != proposed:
         check_transaction_budget(root, current, proposed, dirs)
-    return {"action": args.action, "project": str(args.project), "project_identity": identity(root),
+    return {"schema_version": state.FORMAT, "action": args.action, "project": str(args.project),
+            "project_identity": identity(root),
             "host": result["host"], "inputs": binding, "approval_required": True,
             "receipt_before": state.identify(state.receipt_file(current)),
             "receipt_after_template": state.identify(state.receipt_file(proposed)),

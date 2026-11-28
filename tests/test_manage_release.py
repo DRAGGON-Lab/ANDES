@@ -144,6 +144,14 @@ class ManagedInstallTests(unittest.TestCase):
         self.assertFalse((self.project / "AGENTS.md").exists())
         self.assertFalse((self.project / ".andes").exists())
 
+    def test_legacy_approval_digest_is_stale_even_for_recovery_noop(self):
+        preview = self.run_command("preview", "recover")
+        plan = preview["plan"].copy()
+        self.assertEqual(plan.pop("schema_version"), "2.0.0")
+        legacy = sha((json.dumps(plan, separators=(",", ":"), sort_keys=True) + "\n").encode())
+        result = self.run_command("apply", "recover", "--approve-plan-sha256", legacy, expected=1)
+        self.assertEqual(result["findings"][0]["code"], "approval_stale")
+
     def test_repeat_install_refuses_unsafe_artifact_before_resolution(self):
         self.apply("install")
         alias = self.root / "alias"
