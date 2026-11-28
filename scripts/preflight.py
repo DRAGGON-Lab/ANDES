@@ -20,6 +20,7 @@ import resolve_release as releases
 FORMAT = "1.0.0"
 INSTRUCTION_BUDGET = 32 * 1024
 SKILL_HEADER_BUDGET = 4096
+SKILL_FILE_BUDGET = 1024 * 1024
 BLOCK_START = b"<!-- BEGIN ANDES CORE -->"
 BLOCK_END = b"<!-- END ANDES CORE -->"
 ROUTER = "skills/ROUTING.md"
@@ -317,10 +318,27 @@ def instructions_review(path, manifest, original, policy, result):
         raise blocked
 
 
-def verified_bytes(root, record, limit):
-    raw = read_at(root, record["path"], "artifact", limit + 1)
+def size_limit(scope, path, limit):
+    return Blocked("size_limit", scope, path, f"Use data within the supported limit of {limit} bytes.")
+
+
+def verified_bytes(root, record, limit, *, descriptor_budget=False):
+    path = record["path"]
+    if descriptor_budget:
+        with at_path(root, path, "artifact") as (parent, name):
+            if parent is None or lookup(parent, name, "artifact", path) is None:
+                raise Blocked("unsafe_path", "artifact", path, "A required file is missing.")
+            try:
+                with releases.open_regular(parent, name, path) as stream:
+                    raw = releases.read_bounded(stream, path, limit)
+            except releases.ReadLimitExceeded:
+                raise size_limit("artifact", path, limit) from None
+            except (OSError, ValueError):
+                raise Blocked("unsafe_path", "artifact", path, "Use a readable regular file without links.") from None
+    else:
+        raw = read_at(root, path, "artifact", limit + 1)
     if len(raw) > limit or digest(raw) != record["sha256"]:
-        raise Blocked("artifact_rejected", "artifact", record["path"], "Reverify a stable snapshot with supported file sizes.")
+        raise Blocked("artifact_rejected", "artifact", path, "Reverify a stable snapshot with supported file sizes.")
     return raw
 
 
@@ -330,11 +348,18 @@ def supported_markdown(path):
     )
 
 
-def projection(resolution, catalog, artifact, project, owned_bundles=()):
+POLICY_HEADER = (
+    BLOCK_START, b"Compatible project guidance refines development practices within the ANDES Constitution "
+    b"and the host's instruction precedence. It does not authorize exceptions to mandatory norms.",
+)
+
+
+def projection(resolution, catalog, artifact, project, owned_bundles=(), *, limit_policy=False):
     operations = []
     names = set()
     norms = {}
     router = None
+    policy_size = len(b"\n\n".join((*POLICY_HEADER, BLOCK_END, b"")))
     catalog_by_id = {releases.validate_catalog.identity(item): item for item in catalog["components"]}
     for item in resolution["components"]:
         path = item["path"]
@@ -342,16 +367,24 @@ def projection(resolution, catalog, artifact, project, owned_bundles=()):
             if not supported_markdown(path):
                 raise Blocked("unsupported_layout", "artifact", path, "Use Markdown without hidden or native control paths.")
             operations.append(copy_operation(item, ".andes/content/" + path))
-            if item["kind"] == "norm":
-                norms[path] = verified_bytes(artifact, item, INSTRUCTION_BUDGET)
-            elif path == ROUTER:
-                router = verified_bytes(artifact, item, INSTRUCTION_BUDGET)
+            if item["kind"] == "norm" or path == ROUTER:
+                raw = verified_bytes(artifact, item, INSTRUCTION_BUDGET, descriptor_budget=limit_policy)
+                if limit_policy:
+                    require_text(raw, "artifact", path)
+                    raw = raw.rstrip(b"\r\n")
+                    policy_size += len(raw) + 2
+                    if policy_size > INSTRUCTION_BUDGET:
+                        raise size_limit("artifact", path, INSTRUCTION_BUDGET)
+                if item["kind"] == "norm":
+                    norms[path] = raw
+                else:
+                    router = raw
             continue
         canonical = catalog_by_id[item["identity"]]
         name, description = canonical["invocation"], canonical["description"]
         source = "skills/" + name + "/"
         destination = ".agents/skills/" + name
-        raw = verified_bytes(artifact, item, 1024 * 1024)
+        raw = verified_bytes(artifact, item, SKILL_FILE_BUDGET, descriptor_budget=limit_policy)
         metadata = skill_metadata(raw[:SKILL_HEADER_BUDGET])
         if path != source + "SKILL.md" or metadata != (name, description):
             raise Blocked("unsupported_layout", "artifact", path,
@@ -382,8 +415,7 @@ def projection(resolution, catalog, artifact, project, owned_bundles=()):
         if not raw.strip() or BLOCK_START in raw or BLOCK_END in raw:
             raise Blocked("invalid_instructions", "artifact", path, "Use non-empty policy text without reserved block markers.")
     block = b"\n\n".join((
-        BLOCK_START, b"Compatible project guidance refines development practices within the ANDES Constitution "
-        b"and the host's instruction precedence. It does not authorize exceptions to mandatory norms.",
+        *POLICY_HEADER,
         *(raw.rstrip(b"\r\n") for _, raw in policy_parts), BLOCK_END, b"",
     ))
     return sorted(operations, key=lambda operation: operation["destination"]), names, block
@@ -421,13 +453,15 @@ def supported_host(args, scopes, result):
     return host
 
 
-def resolve_artifact(args, host):
+def resolve_artifact(args, host, *, metadata_limits=None):
     try:
         return releases.resolve_with_catalog(SimpleNamespace(
             artifact=args.artifact, release=args.release, manifest_sha256=args.manifest_sha256,
             profile=args.profile, adapter=releases.validate_catalog.identity(releases.SUPPORTED_ADAPTER),
             runtime_version=host["codex_version"], platform=host["platform"], architecture=host["architecture"],
-        ))
+        ), metadata_limits=metadata_limits)
+    except releases.ReadLimitExceeded as error:
+        raise size_limit("artifact", error.path, error.limit) from None
     except (OSError, ValueError, RecursionError):
         raise Blocked("artifact_rejected", "artifact", "manifest.json",
                       "Check the external pin, artifact inventory and profile selection with resolve_release.py.") from None

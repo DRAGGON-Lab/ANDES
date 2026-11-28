@@ -4,7 +4,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hmac
 import json
@@ -36,36 +36,86 @@ def identity(fd):
     return [info.st_dev, info.st_ino]
 
 
-def observe_dirs(root, paths):
+def observe_dirs(root, paths, owned=()):
     result = {}
+    device = os.fstat(root).st_dev
     for path in state.ordered_paths(paths):
-        info = preflight.entry(root, path, "project")
-        if info is None:
-            result[path] = None
-        elif stat.S_ISDIR(info.st_mode) and info.st_dev == os.fstat(root).st_dev:
-            result[path] = [info.st_dev, info.st_ino]
-        else:
-            state.stop("unsafe_path", path, "Use ordinary directories on the project filesystem.")
+        with preflight.at_path(root, path, "project") as (parent, name):
+            info = preflight.lookup(parent, name, "project", path) if parent is not None else None
+            if info is None:
+                result[path] = None
+            elif not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+                state.stop("unsafe_path", path, "Use ordinary directories on the project filesystem.")
+            elif path in owned:
+                with releases.open_directory(name, path, parent) as fd:
+                    result[path] = state.directory_stamp(fd, path, device, state.directory_mode(path))
+            else:
+                result[path] = [info.st_dev, info.st_ino]
     return result
+
+
+@contextmanager
+def private_creation():
+    # The installer is single-threaded. Restore the caller's umask after creation.
+    previous = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+@contextmanager
+def create_directory(parent, name, path, device):
+    with private_creation():
+        os.mkdir(name, 0o700, dir_fd=parent)
+    with releases.open_directory(name, path, parent) as fd:
+        mode = state.directory_mode(path)
+        group = os.fstat(fd).st_gid
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            state.stop("unsupported_metadata", path, "Use a local filesystem that permits normalizing staging permissions.")
+        stamp = state.directory_stamp(fd, path, device, mode)
+        if stamp[3] != group:
+            state.stop("unsupported_metadata", path, "Use a local filesystem that preserves the staging directory group.")
+        yield fd, stamp
+
+def project_artifact(args, root, host, artifact, owned):
+    resolution, catalog = preflight.resolve_artifact(args, host, metadata_limits=state.ARTIFACT_METADATA_LIMITS)
+    operations, names, prefix = preflight.projection(resolution, catalog, artifact, root, owned, limit_policy=True)
+    state.check_generation_paths({state.STATE, *(item["destination"] for item in operations)})
+    return resolution, operations, names, prefix
+
+
+def selected_files(artifact, operations, prefix):
+    files = {}
+    total = len(prefix)
+    for item in operations:
+        source = item["source"]
+        remaining = state.GENERATION_LIMIT - total
+        try:
+            with preflight.at_path(artifact, source, "artifact") as (parent, name):
+                if parent is None:
+                    raise ValueError
+                with releases.open_regular(parent, name, source) as stream:
+                    raw = releases.read_bounded(stream, source, min(state.PAYLOAD_LIMIT, remaining))
+        except releases.ReadLimitExceeded:
+            if remaining < state.PAYLOAD_LIMIT:
+                raise preflight.size_limit("artifact", releases.MANIFEST, state.GENERATION_LIMIT) from None
+            raise preflight.size_limit("artifact", source, state.PAYLOAD_LIMIT) from None
+        if preflight.digest(raw) != item["sha256"]:
+            raise preflight.Blocked("artifact_rejected", "artifact", source, "Reverify a stable artifact.")
+        total += len(raw)
+        files[item["destination"]] = state.File(raw)
+    return files
 
 
 def make_generation(args, stack, root, host, suffix, owned, result):
     artifact = stack.enter_context(preflight.root_directory(args.artifact, "artifact"))
-    resolution, catalog = preflight.resolve_artifact(args, host)
-    operations, names, prefix = preflight.projection(resolution, catalog, artifact, root, owned)
+    resolution, operations, names, prefix = project_artifact(args, root, host, artifact, owned)
     if len(prefix) + (len(suffix.raw) if suffix else 0) > preflight.INSTRUCTION_BUDGET:
         state.stop("instruction_budget", state.AGENTS, "Reduce the combined content to at most 32 KiB.")
-    files = {}
-    for item in operations:
-        with preflight.at_path(artifact, item["source"], "artifact") as (parent, name):
-            if parent is None:
-                raise ValueError
-            with releases.open_regular(parent, name, item["source"]) as stream:
-                raw = stream.read()
-        if preflight.digest(raw) != item["sha256"]:
-            raise preflight.Blocked("artifact_rejected", "artifact", item["source"], "Reverify a stable artifact.")
-        files[item["destination"]] = state.File(raw)
-    desired = state.generation(resolution, files, prefix, suffix)
+    desired = state.generation(resolution, selected_files(artifact, operations, prefix), prefix, suffix)
     # Bind review to the unchanged user-owned suffix and the incoming policy.
     if suffix is not None:
         preflight.instructions_review(args.instructions_review, desired["manifest_sha256"], suffix.raw, prefix, result)
@@ -81,12 +131,11 @@ def desired_state(args, stack, root, current, result):
     if current is None:
         suffix = state.read_file(root, state.AGENTS)
         if suffix is not None:
-            if (len(suffix.raw) > preflight.INSTRUCTION_BUDGET or preflight.BLOCK_START in suffix.raw
-                    or preflight.BLOCK_END in suffix.raw):
+            if preflight.BLOCK_START in suffix.raw or preflight.BLOCK_END in suffix.raw:
                 state.stop("destination_conflict", state.AGENTS, "Reconcile the existing instructions before installation.")
             preflight.require_text(suffix.raw, "project", state.AGENTS)
     else:
-        for path, actual in observe_dirs(root, current["created"]).items():
+        for path, actual in observe_dirs(root, current["created"], current["created"]).items():
             if actual != current["created"][path]:
                 state.stop("file_drift", path, "Reconcile the replaced or missing owned directory.")
         suffix = state.original_from_live(root, current["original"], current)
@@ -125,8 +174,8 @@ def desired_state(args, stack, root, current, result):
             ):
                 state.stop("upgrade_required", state.STATE, "Use upgrade to change the release or profiles.")
             artifact = stack.enter_context(preflight.root_directory(args.artifact, "artifact"))
-            resolution, catalog = preflight.resolve_artifact(args, host)
-            _, names, _ = preflight.projection(resolution, catalog, artifact, root, owned)
+            _, operations, names, prefix = project_artifact(args, root, host, artifact, owned)
+            selected_files(artifact, operations, prefix)
             preflight.inspect_skills(root, home, codex_home, names, owned)
             return before, current, suffix, binding
         desired, names = make_generation(args, stack, root, host, suffix, owned, result)
@@ -138,8 +187,8 @@ def desired_state(args, stack, root, current, result):
         return before, current, suffix, binding
 
     required = state.parents({state.STATE, *desired["files"]})
-    existing = observe_dirs(root, required)
     previously_created = set(current["created"]) if current else set()
+    existing = observe_dirs(root, required, previously_created)
     created = {path: token for path, token in existing.items() if token is None or path in previously_created}
     proposed = {"schema_version": state.FORMAT, "identity": identity(root), "original": state.identify(suffix),
                 "active": desired, "prior": current["active"] if current and action == "upgrade" else None,
@@ -161,13 +210,16 @@ def journal_slots(value):
     directories = value["directories"]
     expected = state.parents(receipt_paths(before) | receipt_paths(after))
     if (not isinstance(directories, dict) or set(directories) != expected
-            or any(token is not None and not state.valid_identity(token) for token in directories.values())
+            or any(token is not None and not (
+                state.valid_dir_stamp(token, state.directory_mode(path)) if before and path in before["created"]
+                else state.valid_identity(token)
+            ) for path, token in directories.items())
             or any(directories[path] is None for path in state.parents(receipt_paths(before)))):
         raise ValueError
     staged = value["staged"]
     available = {path for path in state.parents(receipt_paths(after)) if directories[path] is None}
     if (not isinstance(staged, dict) or set(staged) != available
-            or not all(state.valid_identity(token) for token in staged.values())):
+            or not all(state.valid_dir_stamp(token, state.directory_mode(path)) for path, token in staged.items())):
         raise ValueError
     for receipt, expected_dirs in ((before, directories), (after, directories | staged)):
         if receipt and any(token != expected_dirs[path] for path, token in receipt["created"].items()):
@@ -177,7 +229,8 @@ def journal_slots(value):
 
 def check_journal_dirs(root, value):
     recorded = value["directories"] | value["staged"]
-    for path, live in observe_dirs(root, recorded).items():
+    owned = set(value["before"]["created"] if value["before"] else ()) | value["staged"].keys()
+    for path, live in observe_dirs(root, recorded, owned).items():
         if live is not None and live != recorded[path]:
             state.stop("file_drift", path, "Reconcile the changed directory before recovery.")
 
@@ -186,36 +239,41 @@ def load_journal(root):
     info = preflight.entry(root, state.JOURNAL, "project")
     if info is None:
         return None
+    label = f"{state.JOURNAL}/{RECORD}"
     try:
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_dev != os.fstat(root).st_dev or stat.S_IMODE(info.st_mode) != 0o700):
-            raise ValueError
         with releases.open_directory(state.JOURNAL, state.JOURNAL, root) as directory:
-            state.check_plain_metadata(directory, state.JOURNAL)
-            record = state.read_file(directory, RECORD)
-            value = releases.parse_json(record.raw, RECORD)
-            state.exact_keys(value, ("schema_version", "identity", "before", "after", "directories", "staged"))
+            stamp = state.directory_stamp(directory, state.JOURNAL, identity(root)[0], 0o700)
+            record = state.read_file(directory, RECORD, limit=state.JOURNAL_LIMIT, diagnostic_path=label)
+            if record is None:
+                raise ValueError
+            value = state.parse_record(record.raw, label)
+            state.exact_keys(value, ("schema_version", "identity", "before", "after", "directories", "staged", "journal"))
             if (value["schema_version"] != state.FORMAT or value["identity"] != identity(root)
-                    or state.File(state.encoded(value), 0o600) != record or value["before"] == value["after"]):
+                    or not state.valid_dir_stamp(value["journal"], 0o700) or stamp != value["journal"]
+                    or record.mode != 0o600 or record.gid != os.getegid() or value["before"] == value["after"]):
                 raise ValueError
             for receipt in (value["before"], value["after"]):
                 if receipt is not None:
                     state.validate_receipt(receipt, identity(root))
+                    state.check_encoded_size(receipt, state.RECEIPT_LIMIT, label)
             if value["before"] and value["after"] and value["before"]["original"] != value["after"]["original"]:
                 raise ValueError
             slots = journal_slots(value)
+            if not state.canonical_json(record.raw, value):
+                raise ValueError
             if not {RECORD} <= set(os.listdir(directory)) <= {RECORD, SCRATCH, *slots.values()}:
                 raise ValueError
             for path, slot in slots.items():
                 entry = preflight.entry(directory, slot, "project")
                 if entry is None:
                     continue
-                with releases.open_directory(slot, state.JOURNAL, directory) as child:
-                    if identity(child) != value["staged"][path] or os.listdir(child):
+                with releases.open_directory(slot, path, directory) as child:
+                    verify_directory(child, path, value["staged"][path])
+                    if os.listdir(child):
                         raise ValueError
-            scratch = preflight.entry(directory, SCRATCH, "project")
-            if scratch is not None and (not stat.S_ISREG(scratch.st_mode) or scratch.st_uid != os.geteuid() or scratch.st_nlink != 1):
-                raise ValueError
+            scratch_identity(directory)
+    except preflight.Blocked:
+        raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         state.stop("journal_invalid", state.JOURNAL, "Preserve and reconcile the transaction journal before writing.")
     return value
@@ -243,6 +301,11 @@ def recovery(root, current, journal):
     return actual, (resulting if committed else initial), (before if committed else after), current
 
 
+def verify_directory(fd, path, expected):
+    if state.directory_stamp(fd, path, expected[0], state.directory_mode(path)) != expected:
+        state.stop("file_drift", path, "Reconcile the changed managed directory.")
+
+
 def publish_dirs(root, stage, record):
     for path, slot in slot_names(record["staged"]).items():
         with preflight.at_path(root, path, "project") as (parent, name):
@@ -250,14 +313,19 @@ def publish_dirs(root, stage, record):
                 state.stop("unsafe_path", path, "Use directories on the project filesystem.")
             if preflight.lookup(parent, name, "project", path) is not None:
                 state.stop("destination_conflict", path, "The new directory is already occupied.")
-            os.rename(slot, name, src_dir_fd=stage, dst_dir_fd=parent)
+            with releases.open_directory(slot, path, stage) as child:
+                verify_directory(child, path, record["staged"][path])
+                os.rename(slot, name, src_dir_fd=stage, dst_dir_fd=parent)
+            with releases.open_directory(name, path, parent) as child:
+                verify_directory(child, path, record["staged"][path])
             os.fsync(parent)
             os.fsync(stage)
             checkpoint("directory-published")
 
 
 def write_staged(directory, name, file):
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    with private_creation():
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     with os.fdopen(fd, "wb") as stream:
         stream.write(file.raw)
         stream.flush()
@@ -295,19 +363,27 @@ def apply_files(root, stage, before, after, paths):
 
 
 def finish_journal(root, stage, record, obsolete_dirs):
+    verify_directory(stage, state.JOURNAL, record["journal"])
     check_journal_dirs(root, record)
+    recorded = record["directories"] | record["staged"]
     for path in reversed(state.ordered_paths(obsolete_dirs)):
         with preflight.at_path(root, path, "project") as (parent, name):
             if parent is None or preflight.lookup(parent, name, "project", path) is None:
                 continue
             with releases.open_directory(name, path, parent) as directory:
+                verify_directory(directory, path, recorded[path])
                 if os.listdir(directory):
-                    continue  # Shared directory may now contain unrelated project files.
-            os.rmdir(name, dir_fd=parent)
+                    continue  # An owned ancestor may now contain unrelated project files.
+                os.rmdir(name, dir_fd=parent)
             os.fsync(parent)
-    for slot in slot_names(record["staged"]).values():
+            checkpoint("directory-pruned")
+    for path, slot in slot_names(record["staged"]).items():
         if preflight.entry(stage, slot, "project") is not None:
-            os.rmdir(slot, dir_fd=stage)
+            with releases.open_directory(slot, path, stage) as child:
+                verify_directory(child, path, record["staged"][path])
+                if os.listdir(child):
+                    state.stop("file_drift", path, "Preserve and inspect the changed staging directory.")
+                os.rmdir(slot, dir_fd=stage)
     os.fsync(stage)
     checkpoint("cleanup")
     retired = ".andes-stage-" + uuid.uuid4().hex
@@ -321,29 +397,47 @@ def finish_journal(root, stage, record, obsolete_dirs):
     os.fsync(root)
 
 
+def transaction_record(root, current, proposed, directories, staged, journal_stamp):
+    if proposed is not None:
+        proposed = {**proposed, "created": {path: staged.get(path, token)
+                                             for path, token in proposed["created"].items()}}
+    record = {"schema_version": state.FORMAT, "identity": identity(root), "before": current, "after": proposed,
+              "directories": directories, "staged": staged, "journal": journal_stamp}
+    journal_slots(record)
+    return record
+
+
+def missing_directories(proposed, directories):
+    return {path for path in state.parents(receipt_paths(proposed)) if directories[path] is None}
+
+
+def check_transaction_budget(root, current, proposed, directories):
+    staged = {path: [*state.MAX_DIR_STAMP[:-1], state.directory_mode(path)]
+              for path in missing_directories(proposed, directories)}
+    record = transaction_record(root, current, proposed, directories, staged,
+                                [*state.MAX_DIR_STAMP[:-1], 0o700])
+    if record["after"] is not None:
+        state.check_encoded_size(record["after"], state.RECEIPT_LIMIT, state.STATE)
+    state.check_encoded_size(record, state.JOURNAL_LIMIT, f"{state.JOURNAL}/{RECORD}")
+
+
 def transact(root, current, proposed, before, after, plan, obsolete_dirs):
     temporary = ".andes-stage-" + uuid.uuid4().hex
-    os.mkdir(temporary, 0o700, dir_fd=root)
-    with releases.open_directory(temporary, state.JOURNAL, root) as stage:
-        state.check_plain_metadata(stage, state.JOURNAL)
+    device = identity(root)[0]
+    with create_directory(root, temporary, state.JOURNAL, device) as (stage, journal_stamp):
         directories = plan["directories"]
         staged = {}
-        needed = {path for path in state.parents(receipt_paths(proposed)) if directories[path] is None}
-        for path, slot in slot_names(needed).items():
-            os.mkdir(slot, 0o700 if path == ".andes" else 0o755, dir_fd=stage)
-            with releases.open_directory(slot, state.JOURNAL, stage) as child:
-                state.check_plain_metadata(child, state.JOURNAL)
-                staged[path] = identity(child)
+        for path, slot in slot_names(missing_directories(proposed, directories)).items():
+            with create_directory(stage, slot, path, device) as (child, stamp):
                 os.fsync(child)
-        if proposed is not None:
-            proposed = {**proposed, "created": {path: staged.get(path, token)
-                                              for path, token in proposed["created"].items()}}
-            state.validate_receipt(proposed, identity(root))
-            after = {**after, state.STATE: state.receipt_file(proposed)}
-        record = {"schema_version": state.FORMAT, "identity": identity(root), "before": current, "after": proposed,
-                  "directories": directories, "staged": staged}
-        journal_slots(record)
-        write_staged(stage, RECORD, state.File(state.encoded(record), 0o600))
+                staged[path] = stamp
+        record = transaction_record(root, current, proposed, directories, staged, journal_stamp)
+        if record["after"] is not None:
+            after = {**after, state.STATE: state.receipt_file(record["after"])}
+        verify_directory(stage, state.JOURNAL, journal_stamp)
+        raw = state.encoded(record, limit=state.JOURNAL_LIMIT, path=f"{state.JOURNAL}/{RECORD}")
+        write_staged(stage, RECORD, state.File(raw, 0o600))
+        del raw
         checkpoint("staged")
         preflight.reject_present(root, (state.JOURNAL,), "project", "recovery_required", "Preview recovery for the pending transaction.")
         os.rename(temporary, state.JOURNAL, src_dir_fd=root, dst_dir_fd=root)
@@ -362,13 +456,22 @@ def scratch_identity(stage):
     info = preflight.entry(stage, SCRATCH, "project")
     if info is None:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-        state.stop("journal_invalid", state.JOURNAL, "Reconcile the journal scratch file before recovery.")
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_gid, info.st_mode]
+    label = f"{state.JOURNAL}/{SCRATCH}"
+    with releases.open_regular(stage, SCRATCH, label) as stream:
+        opened = os.fstat(stream.fileno())
+        if (not os.path.samestat(info, opened) or opened.st_uid != os.geteuid()
+                or opened.st_dev != os.fstat(stage).st_dev or stat.S_IMODE(opened.st_mode) > 0o777):
+            state.stop("journal_invalid", label, "Reconcile the journal scratch file before recovery.")
+        if opened.st_size > state.RECEIPT_LIMIT:
+            raise preflight.size_limit("project", label, state.RECEIPT_LIMIT)
+        state.check_plain_metadata(stream.fileno(), label)
+        return [opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns,
+                opened.st_ctime_ns, opened.st_gid, opened.st_mode]
 
 
 def apply_recovery(root, actual, desired, record, obsolete_dirs, scratch):
     with releases.open_directory(state.JOURNAL, state.JOURNAL, root) as stage:
+        verify_directory(stage, state.JOURNAL, record["journal"])
         if scratch_identity(stage) != scratch:
             state.stop("approval_stale", state.JOURNAL, "Preview again to approve the current recovery state.")
         if scratch is not None:
@@ -381,7 +484,14 @@ def apply_recovery(root, actual, desired, record, obsolete_dirs, scratch):
 
 def build_plan(args, result, root, current, proposed, before, after, binding, journal, obsolete):
     paths = before.keys() | after.keys()
-    dirs = observe_dirs(root, state.parents(paths) | obsolete)
+    owned = set(current["created"] if current else ())
+    if journal:
+        owned.update(journal["staged"])
+        if journal["before"]:
+            owned.update(journal["before"]["created"])
+    dirs = observe_dirs(root, state.parents(paths) | obsolete, owned)
+    if not journal and current != proposed:
+        check_transaction_budget(root, current, proposed, dirs)
     return {"action": args.action, "project": str(args.project), "project_identity": identity(root),
             "host": result["host"], "inputs": binding, "approval_required": True,
             "receipt_before": state.identify(state.receipt_file(current)),
@@ -389,7 +499,7 @@ def build_plan(args, result, root, current, proposed, before, after, binding, jo
             "allocates_directory_ids": state.ordered_paths(
                 path for path, token in proposed["created"].items() if token is None
             ) if proposed else [],
-            "journal_sha256": preflight.digest(state.encoded(journal)) if journal else None,
+            "journal_sha256": state.json_digest(journal) if journal else None,
             "directories": dirs, "prune_if_empty": state.ordered_paths(obsolete),
             "destinations": {path: state.identify(before.get(path)) for path in sorted(paths)},
             "operations": [{"path": path, "before": state.identify(before.get(path)),

@@ -4,12 +4,17 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from test_preflight import FIXTURE, PIN, ROOT, sha, snapshot
+from test_preflight import FIXTURE, PIN, ROOT, sha, snapshot as tree_snapshot
+
+
+def snapshot(root):
+    return tree_snapshot(root, digest_files=True)
 
 STATE = ".andes/install-state.json"
 JOURNAL = ".andes-transaction"
@@ -21,6 +26,8 @@ class ManagedInstallTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+        self.umask = 0o022
+        self.native_binary = os.environ.get("ANDES_TEST_NATIVE_BINARY")
         self.project = self.root / "project"
         self.home = self.root / "home"
         self.codex_home = self.home / ".codex"
@@ -43,7 +50,7 @@ class ManagedInstallTests(unittest.TestCase):
         flags = [mode, action, "--project", str(self.project)]
         if action in ("install", "upgrade", "rollback"):
             flags += ["--home", str(self.home), "--codex-home", str(self.codex_home),
-                      "--codex-bin", str(self.codex_bin)]
+                      "--codex-bin", self.native_binary or str(self.codex_bin)]
         if action in ("install", "upgrade"):
             directory, release, pin = source or (self.artifact, "andes@0.0.0", PIN)
             flags += ["--artifact", str(directory), "--release", release, "--manifest-sha256", pin]
@@ -53,14 +60,23 @@ class ManagedInstallTests(unittest.TestCase):
             "sys.path.insert(0, sys.argv.pop(1)); import manage_release as cli; "
             "version = sys.argv.pop(1); fault = sys.argv.pop(1); guard = sys.argv.pop(1); "
             "host = {'platform':'darwin','architecture':'arm64','codex_version':version}; "
-            "p = patch.object(cli.preflight, 'detect_host', return_value=host); p.start(); "
-            "q = patch.object(cli, 'local_host', return_value={'platform':'darwin','architecture':'arm64'}); q.start()\n"
+            "\nif not os.environ.get('ANDES_TEST_NATIVE_BINARY'):\n"
+            "    patch.object(cli.preflight, 'detect_host', return_value=host).start()\n"
+            "    patch.object(cli, 'local_host', return_value={'platform':'darwin','architecture':'arm64'}).start()\n"
             "if guard == 'yes':\n"
             "    patch.object(cli.preflight, 'resolve_artifact', "
             "side_effect=AssertionError('resolver must not read an unsafe root')).start()\n"
-            "cli.checkpoint = lambda point: os.kill(os.getpid(), signal.SIGKILL) if point == fault else None; "
+            "os.umask(int(sys.argv.pop(1), 8)); target, _, occurrence = fault.partition(':'); "
+            "remaining = int(occurrence or 1)\n"
+            "def checkpoint(point):\n"
+            "    global remaining\n"
+            "    if point == target:\n"
+            "        remaining -= 1\n"
+            "        if remaining == 0:\n"
+            "            os.kill(os.getpid(), signal.SIGKILL)\n"
+            "cli.checkpoint = checkpoint\n"
             "sys.exit(cli.main())",
-            str(ROOT / "scripts"), version, fault or "", "yes" if guard_resolver else "", *flags, *extra,
+            str(ROOT / "scripts"), version, fault or "", "yes" if guard_resolver else "", oct(self.umask), *flags, *extra,
         ]
         before = snapshot(self.root)
         result = subprocess.run(command, cwd=self.root, capture_output=True, timeout=15)
@@ -268,3 +284,287 @@ class ManagedInstallTests(unittest.TestCase):
         (self.project / SKILL).write_bytes(b"external edit during interruption")
         self.run_command("preview", "recover", expected=1)
         self.assertTrue((self.project / JOURNAL).is_dir())
+
+    def test_restrictive_umask_and_setgid_project_lifecycle(self):
+        self.project.chmod(0o2755)
+        root_mode = stat.S_IMODE(self.project.stat().st_mode)
+        probe = self.project / "inheritance-probe"
+        probe.mkdir(mode=0o700)
+        inherited = stat.S_IMODE(probe.stat().st_mode)
+        if sys.platform.startswith("linux"):
+            self.assertEqual(root_mode, 0o2755)
+            self.assertEqual(inherited, 0o2700)
+        probe.rmdir()
+        self.umask = 0o777
+        self.apply("install")
+        self.assertEqual(stat.S_IMODE((self.project / ".andes").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.project / SKILL).parent.stat().st_mode), 0o755)
+        self.assertEqual(self.apply("install")["plan"]["operations"], [])
+        upgrade = self.make_upgrade()
+        self.apply("upgrade", source=upgrade, fault="file-replaced")
+        self.assertEqual(stat.S_IMODE((self.project / JOURNAL).stat().st_mode), 0o700)
+        self.apply("recover")
+        self.apply("upgrade", source=upgrade)
+        self.apply("rollback")
+        self.apply("uninstall")
+        self.assertEqual(stat.S_IMODE(self.project.stat().st_mode), root_mode)
+        self.assertFalse((self.project / ".andes").exists())
+
+    def test_directory_mode_drift_after_approval_and_during_recovery(self):
+        self.apply("install")
+        bundle = (self.project / SKILL).parent
+        approved = self.run_command("preview", "uninstall")
+        bundle.chmod(0o750)
+        result = self.run_command("apply", "uninstall", "--approve-plan-sha256",
+                                  approved["plan_sha256"], expected=1)
+        self.assertEqual(result["findings"][0]["code"], "file_drift")
+        bundle.chmod(0o755)
+        self.apply("upgrade", source=self.make_upgrade(), fault="file-replaced")
+        bundle.chmod(0o750)
+        self.assertEqual(self.run_command("preview", "recover", expected=1)["findings"][0]["code"], "file_drift")
+        bundle.chmod(0o755)
+        self.apply("recover")
+        self.apply("uninstall")
+        self.assertFalse(bundle.exists())
+        self.assertTrue((bundle.parent / "local").is_dir())
+
+    def test_oversized_live_instructions(self):
+        self.assert_size_limit("AGENTS.md", 32 * 1024, "install")
+
+    def test_oversized_owned_skill(self):
+        self.apply("install")
+        self.assert_size_limit(SKILL, 1024 * 1024, "uninstall")
+
+    def test_oversized_ownership_receipt(self):
+        self.apply("install")
+        self.assert_size_limit(STATE, 98 * 1024 * 1024, "uninstall")
+
+    def test_oversized_journal(self):
+        self.apply("install", fault="published")
+        self.assert_size_limit(JOURNAL + "/record.json", 202 * 1024 * 1024, "recover")
+
+    def assert_size_limit(self, path, limit, action):
+        with (self.project / path).open("ab") as stream:
+            stream.truncate(limit + 1)
+        result = self.run_command("preview", action, expected=1)
+        self.assertEqual((result["findings"][0]["code"], result["findings"][0]["path"]), ("size_limit", path))
+
+    def test_interrupted_rollback_and_recovery_with_profile_swap(self):
+        agents = self.project / "AGENTS.md"
+        original = b"# Local rules\r\n\r\nRun make check.\r\n"
+        agents.write_bytes(original)
+        agents.chmod(0o640)
+        group = min(set(os.getgroups()) - {os.getegid()}, default=os.getegid())
+        os.chown(agents, -1, group)
+        draft = self.project / ".agents/skills/test-draft"
+        alternate = self.project / ".agents/skills/test-alternate"
+        self.apply("install", *self.review_flags(), "--profile", "test.optional@1.0.0")
+        upgrade = self.make_upgrade()
+        directory = upgrade[0]
+        catalog_path = directory / "catalog.json"
+        catalog = json.loads(catalog_path.read_bytes())
+        component = next(item for item in catalog["components"] if item["id"] == "test.draft")
+        component.update(id="test.alternate", invocation="test-alternate", path="skills/test-alternate/SKILL.md")
+        catalog["profiles"][0].update(id="test.swap", components=["test.alternate@1.0.0"])
+        catalog_path.write_text(json.dumps(catalog))
+        (directory / "skills/test-draft").rename(directory / "skills/test-alternate")
+        skill = directory / component["path"]
+        skill.write_bytes(skill.read_bytes().replace(b"name: test-draft", b"name: test-alternate"))
+        manifest_path = directory / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["catalog"]["sha256"] = sha(catalog_path.read_bytes())
+        manifest["profiles"] = ["test.swap@1.0.0"]
+        for item in manifest["files"]:
+            if item["path"].startswith("skills/test-draft/"):
+                item["path"] = item["path"].replace("test-draft", "test-alternate")
+                item["sha256"] = sha((directory / item["path"]).read_bytes())
+        manifest_path.write_text(json.dumps(manifest))
+        upgrade = directory, upgrade[1], sha(manifest_path.read_bytes())
+
+        old_receipt = (self.project / STATE).read_bytes()
+        flags = (*self.review_flags(upgrade), "--profile", "test.swap@1.0.0")
+        self.apply("upgrade", *flags, source=upgrade, fault="file-replaced:4")
+        first_recovery = self.run_command("preview", "recover")["plan_sha256"]
+        self.run_command("apply", "recover", "--approve-plan-sha256", first_recovery,
+                         fault="file-replaced:2", expected=-signal.SIGKILL)
+        stale = self.run_command("apply", "recover", "--approve-plan-sha256", first_recovery, expected=1)
+        self.assertEqual(stale["findings"][0]["code"], "approval_stale")
+        self.apply("recover")
+        self.assertEqual((self.project / STATE).read_bytes(), old_receipt)
+        self.assertTrue(draft.is_dir())
+        self.assertFalse(alternate.exists())
+
+        self.apply("upgrade", *flags, source=upgrade, fault="directory-pruned")
+        self.assertFalse(draft.joinpath("references").exists())
+        self.apply("recover", fault="directory-pruned")
+        self.apply("recover")
+        self.assertFalse(draft.exists())
+        self.assertTrue(alternate.is_dir())
+        new_receipt = (self.project / STATE).read_bytes()
+        self.apply("rollback", fault="file-replaced:3")
+        self.apply("recover")
+        self.assertEqual((self.project / STATE).read_bytes(), new_receipt)
+        self.assertTrue(alternate.is_dir())
+        self.assertFalse(draft.exists())
+
+        self.apply("rollback", fault="after-commit")
+        self.apply("recover")
+        self.assertTrue(draft.is_dir())
+        self.assertFalse(alternate.exists())
+        rolled_back = json.loads((self.project / STATE).read_bytes())
+        self.assertEqual(rolled_back["active"], json.loads(old_receipt)["active"])
+        self.assertIsNone(rolled_back["prior"])
+        self.assertFalse((self.project / JOURNAL).exists())
+        before = snapshot(self.project)
+        self.apply("recover")
+        self.assertEqual(snapshot(self.project), before)
+        self.apply("uninstall")
+        self.assertEqual((agents.read_bytes(), stat.S_IMODE(agents.stat().st_mode), agents.stat().st_gid),
+                         (original, 0o640, group))
+
+    def test_directory_group_drift(self):
+        group = min(set(os.getgroups()) - {os.getegid()}, default=None)
+        if group is None:
+            self.skipTest("another group is unavailable")
+        self.apply("install")
+        bundle = (self.project / SKILL).parent
+        os.chown(bundle, -1, group)
+        result = self.run_command("preview", "uninstall", expected=1)
+        self.assertEqual(result["findings"][0]["code"], "file_drift")
+        self.assertEqual(bundle.stat().st_gid, group)
+
+    def test_directory_xattrs_and_acl(self):
+        self.apply("install")
+        bundle = (self.project / SKILL).parent
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/xattr", "-w", "org.andes.synthetic", "sentinel", str(bundle)], check=True)
+        elif hasattr(os, "setxattr"):
+            try:
+                os.setxattr(bundle, "user.andes.synthetic", b"sentinel")
+            except OSError as error:
+                self.skipTest(str(error))
+        else:
+            self.skipTest("extended attributes are unavailable")
+        result = self.run_command("preview", "uninstall", expected=1)
+        self.assertEqual(result["findings"][0]["code"], "unsupported_metadata")
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/xattr", "-d", "org.andes.synthetic", str(bundle)], check=True)
+            subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(bundle)], check=True)
+            self.addCleanup(subprocess.run, ["/bin/chmod", "-N", str(bundle)], check=True)
+            result = self.run_command("preview", "uninstall", expected=1)
+            self.assertEqual(result["findings"][0]["code"], "unsupported_metadata")
+        self.assertTrue(bundle.is_dir())
+
+    def test_legacy_state_is_preserved(self):
+        self.apply("install")
+        receipt = self.project / STATE
+        receipt.write_bytes(receipt.read_bytes().replace(b'"schema_version":"2.0.0"', b'"schema_version":"1.0.0"'))
+        report = self.run_command("preview", "uninstall", expected=1)
+        self.assertEqual(report["findings"][0]["code"], "state_version_unsupported")
+
+    def test_bounded_artifact_and_aggregate_payload(self):
+        manifest_path = self.artifact / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        ref = "skills/test-verify/references/example.md"
+        reference = self.artifact / ref
+        with reference.open("wb") as stream:
+            stream.truncate(1024 * 1024)
+        ref_digest = sha(reference.read_bytes())
+        next(item for item in manifest["files"] if item["path"] == ref)["sha256"] = ref_digest
+        manifest_path.write_text(json.dumps(manifest))
+        source = self.artifact, "andes@0.0.0", sha(manifest_path.read_bytes())
+
+        agents = self.project / "AGENTS.md"
+        self.apply("install", source=source)
+        prefix_size = agents.stat().st_size
+        self.apply("uninstall")
+        original = b"x" * (32 * 1024 - prefix_size - 1) + b"\n"
+        agents.write_bytes(original)
+        self.apply("install", *self.review_flags(source), source=source)
+        self.assertEqual(agents.stat().st_size, 32 * 1024)
+        self.apply("uninstall")
+        self.assertEqual(agents.read_bytes(), original)
+
+        for index in range(32):
+            path = f"skills/test-verify/references/extra-{index}.md"
+            with (self.artifact / path).open("wb") as stream:
+                stream.truncate(1024 * 1024)
+            manifest["files"].append({"path": path, "sha256": ref_digest})
+        manifest_path.write_text(json.dumps(manifest))
+        source = self.artifact, "andes@0.0.0", sha(manifest_path.read_bytes())
+        report = self.run_command("preview", "install", source=source, expected=1)
+        self.assertEqual((report["findings"][0]["code"], report["findings"][0]["path"]),
+                         ("size_limit", "manifest.json"))
+
+    def test_oversized_installer_manifest_rejected_before_pin_check(self):
+        manifest = self.artifact / "manifest.json"
+        with manifest.open("ab") as stream:
+            stream.truncate(2 * 1024 * 1024 + 1)
+        report = self.run_command("preview", "install", expected=1)
+        self.assertEqual((report["findings"][0]["code"], report["findings"][0]["path"]),
+                         ("size_limit", "manifest.json"))
+
+    def test_bounded_reader_checks_past_initial_size(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+from io import BytesIO
+from tempfile import TemporaryFile
+from unittest.mock import Mock
+import resolve_release
+
+with TemporaryFile() as file:
+    unchanged = Mock(wraps=BytesIO(b"1234"))
+    unchanged.fileno.return_value = file.fileno()
+    assert resolve_release.read_bounded(unchanged, "test", 4) == b"1234"
+    assert [call.args for call in unchanged.read.call_args_list] == [(5,), (1,)]
+    growing = Mock(wraps=BytesIO(b"12345"))
+    growing.fileno.return_value = file.fileno()
+    try:
+        resolve_release.read_bounded(growing, "test", 4)
+    except resolve_release.ReadLimitExceeded:
+        assert [call.args for call in growing.read.call_args_list] == [(5,)]
+    else:
+        raise AssertionError("Overflow after an initial size of zero was accepted")
+    file.truncate(5)
+    growing.read.reset_mock()
+    try:
+        resolve_release.read_bounded(growing, "test", 4)
+    except resolve_release.ReadLimitExceeded:
+        growing.read.assert_not_called()
+    else:
+        raise AssertionError("Oversized descriptor was read")
+"""], cwd=ROOT / "scripts", capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+
+    def test_generation_rejects_decoded_overflow_before_decoding(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+from unittest.mock import patch
+import install_state as state
+
+digest = "0" * 64
+generation = {
+    "release": "andes@0.0.0",
+    "source": {"repository": "https://example.invalid/andes.git", "commit": "0" * 40},
+    "manifest_sha256": digest,
+    "prefix": "<!-- BEGIN ANDES CORE -->\\n\\n<!-- END ANDES CORE -->\\n\\n",
+    "agents_sha256": digest,
+    "profiles": [],
+    "files": {
+        ".andes/content/CONSTITUTION.md": {"data": "AAAA", "sha256": digest, "gid": 0},
+        ".andes/content/skills/ROUTING.md": {"data": "AAAA", "sha256": digest, "gid": 0},
+    },
+}
+with patch.object(state, "GENERATION_LIMIT", len(generation["prefix"]) + 5):
+    with patch.object(state.base64, "b64decode") as decode:
+        try:
+            state.validate_generation(generation)
+        except state.checks.Blocked as error:
+            assert error.findings[0]["code"] == "size_limit"
+            decode.assert_not_called()
+        else:
+            raise AssertionError("Oversized decoded aggregate was accepted")
+"""], cwd=ROOT / "scripts", capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
