@@ -38,7 +38,8 @@ class ManagedInstallTests(unittest.TestCase):
         shutil.copytree(FIXTURE / "artifact", self.artifact)
         self.protected = (snapshot(self.home), snapshot(unrelated), (self.project / "notes.md").read_bytes())
 
-    def run_command(self, mode, action, *extra, source=None, expected=0, fault=None, version="0.172.0"):
+    def run_command(self, mode, action, *extra, source=None, expected=0, fault=None, version="0.172.0",
+                    guard_resolver=False):
         flags = [mode, action, "--project", str(self.project)]
         if action in ("install", "upgrade", "rollback"):
             flags += ["--home", str(self.home), "--codex-home", str(self.codex_home),
@@ -50,13 +51,16 @@ class ManagedInstallTests(unittest.TestCase):
             sys.executable, "-B", "-c",
             "import os, signal, sys; from unittest.mock import patch; "
             "sys.path.insert(0, sys.argv.pop(1)); import manage_release as cli; "
-            "version = sys.argv.pop(1); fault = sys.argv.pop(1); "
+            "version = sys.argv.pop(1); fault = sys.argv.pop(1); guard = sys.argv.pop(1); "
             "host = {'platform':'darwin','architecture':'arm64','codex_version':version}; "
             "p = patch.object(cli.preflight, 'detect_host', return_value=host); p.start(); "
-            "q = patch.object(cli, 'local_host', return_value={'platform':'darwin','architecture':'arm64'}); q.start(); "
+            "q = patch.object(cli, 'local_host', return_value={'platform':'darwin','architecture':'arm64'}); q.start()\n"
+            "if guard == 'yes':\n"
+            "    patch.object(cli.preflight, 'resolve_artifact', "
+            "side_effect=AssertionError('resolver must not read an unsafe root')).start()\n"
             "cli.checkpoint = lambda point: os.kill(os.getpid(), signal.SIGKILL) if point == fault else None; "
             "sys.exit(cli.main())",
-            str(ROOT / "scripts"), version, fault or "", *flags, *extra,
+            str(ROOT / "scripts"), version, fault or "", "yes" if guard_resolver else "", *flags, *extra,
         ]
         before = snapshot(self.root)
         result = subprocess.run(command, cwd=self.root, capture_output=True, timeout=15)
@@ -123,6 +127,14 @@ class ManagedInstallTests(unittest.TestCase):
         self.apply("uninstall")
         self.assertFalse((self.project / "AGENTS.md").exists())
         self.assertFalse((self.project / ".andes").exists())
+
+    def test_repeat_install_refuses_unsafe_artifact_before_resolution(self):
+        self.apply("install")
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        report = self.run_command("preview", "install", source=(alias / "artifact", "andes@0.0.0", PIN),
+                                  expected=1, guard_resolver=True)
+        self.assertEqual(report["findings"][0]["code"], "unsafe_path")
 
     def test_upgrade_rollback_uninstall_preserves_original(self):
         original = b"# Local rules\r\n\r\nRun make check.\r\n"

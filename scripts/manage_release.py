@@ -124,8 +124,8 @@ def desired_state(args, stack, root, current, result):
                 active["release"], active["manifest_sha256"], active["profiles"]
             ):
                 state.stop("upgrade_required", state.STATE, "Use upgrade to change the release or profiles.")
-            resolution, catalog = preflight.resolve_artifact(args, host)
             artifact = stack.enter_context(preflight.root_directory(args.artifact, "artifact"))
+            resolution, catalog = preflight.resolve_artifact(args, host)
             _, names, _ = preflight.projection(resolution, catalog, artifact, root, owned)
             preflight.inspect_skills(root, home, codex_home, names, owned)
             return before, current, suffix, binding
