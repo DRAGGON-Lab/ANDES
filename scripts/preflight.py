@@ -343,11 +343,14 @@ def projection(resolution, catalog, artifact, project):
         destination = ".agents/skills/" + name
         raw = verified_bytes(artifact, item, 1024 * 1024)
         metadata = skill_metadata(raw[:SKILL_HEADER_BUDGET])
-        # Codex collapses description whitespace before exposing it.
-        if (path != source + "SKILL.md" or metadata != (name, description)
+        if path != source + "SKILL.md" or metadata != (name, description):
+            raise Blocked("unsupported_layout", "artifact", path,
+                          "Match the catalog invocation and description at the canonical skill path.")
+        # Codex parses a YAML string and collapses whitespace before exposing it.
+        if (description in {"null", "Null", "NULL"} or description.endswith(":")
                 or description != " ".join(description.split())):
             raise Blocked("unsupported_layout", "artifact", path,
-                          "Match the catalog invocation and description at the canonical skill path with single-space text.")
+                          "Use a non-null plain-text description with single spaces and no trailing colon.")
         reject_present(project, (destination,), "project", "destination_conflict",
                        "This skill destination is occupied. Review its ownership before proceeding.")
         names.add(name)

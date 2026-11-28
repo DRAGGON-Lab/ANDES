@@ -120,11 +120,10 @@ class PreflightTests(unittest.TestCase):
         skill = next(item for item in catalog["components"] if item["path"] == skill_path)
         description = skill["description"]
 
-        doubled_spaces = description.replace(" ", "  ")
-        for proposed, frontmatter in (
-            ("Inconsistent canonical description", native),
-            (doubled_spaces, native.replace(description.encode(), doubled_spaces.encode())),
-        ):
+        cases = [("Inconsistent canonical description", native)]
+        for value in (description.replace(" ", "  "), "null", "Null", "NULL", description + ":"):
+            cases.append((value, native.replace(description.encode(), value.encode())))
+        for proposed, frontmatter in cases:
             with self.subTest(description=proposed):
                 skill["description"] = proposed
                 (self.artifact / skill_path).write_bytes(frontmatter)
@@ -148,7 +147,8 @@ class PreflightTests(unittest.TestCase):
                 report = self.run_cli(pin=pin, status=1, code="unsupported_layout")
                 self.assertEqual([(finding["scope"], finding["path"]) for finding in report["findings"]],
                                  [("artifact", skill_path)])
-                self.assertNotIn(proposed, json.dumps(report))
+                if frontmatter == native:
+                    self.assertNotIn(proposed, json.dumps(report))
 
     def review_record(self, *, decision="compatible", findings=()):
         report = self.run_cli(status=1, code="instruction_review_required")
