@@ -49,10 +49,11 @@ class PreflightTests(unittest.TestCase):
         shutil.copytree(FIXTURE / "artifact", self.artifact)
         self.agents = self.project / "AGENTS.md"
 
-    def run_cli(self, *extra, command="install", dry=True, simulated=True, status=0, code=None):
+    def run_cli(self, *extra, command="install", dry=True, simulated=True, status=0,
+                code=None, pin=PIN, output_bytes=False):
         args = [command]
         if command == "install":
-            args += ["--release", "andes@0.0.0", "--manifest-sha256", PIN, str(self.artifact)]
+            args += ["--release", "andes@0.0.0", "--manifest-sha256", pin, str(self.artifact)]
             if dry:
                 args += ["--dry-run"]
         args += ["--project", str(self.project), "--home", str(self.home),
@@ -85,13 +86,14 @@ class PreflightTests(unittest.TestCase):
             self.assertIsNone(value["plan"])
         if code:
             self.assertIn(code, [finding["code"] for finding in value["findings"]])
-        return value
+        return result.stdout if output_bytes else value
 
     def test_clean_doctor_and_deterministic_preview(self):
         doctor = self.run_cli(command="doctor")
         self.assertIsNone(doctor["plan"])
-        data = self.run_cli()
-        self.assertEqual(data, self.run_cli())
+        core = self.run_cli(output_bytes=True)
+        self.assertEqual(core, self.run_cli(output_bytes=True))
+        data = json.loads(core)
         plan = data["plan"]
         self.assertTrue(plan["approval_required"])
         self.assertEqual(plan["manifest_sha256"], PIN)
@@ -101,9 +103,52 @@ class PreflightTests(unittest.TestCase):
             ".agents/skills/test-verify/SKILL.md", ".agents/skills/test-verify/references/example.md",
             ".andes/content/CONSTITUTION.md", ".andes/content/skills/ROUTING.md", "AGENTS.md",
         ]))
+        profile = ("--profile", "test.optional@1.0.0")
+        optional = self.run_cli(*profile, output_bytes=True)
+        self.assertEqual(optional, self.run_cli(*profile, output_bytes=True))
         self.assertIn(".agents/skills/test-draft/SKILL.md", [
-            op["destination"] for op in self.run_cli("--profile", "test.optional@1.0.0")["plan"]["operations"]
+            op["destination"] for op in json.loads(optional)["plan"]["operations"]
         ])
+
+    def test_pinned_skill_description_must_match_the_catalog(self):
+        catalog_path = self.artifact / "catalog.json"
+        manifest_path = self.artifact / "manifest.json"
+        skill_path = "skills/test-verify/SKILL.md"
+        native = (self.artifact / skill_path).read_bytes()
+        catalog = json.loads(catalog_path.read_bytes())
+        manifest = json.loads(manifest_path.read_bytes())
+        skill = next(item for item in catalog["components"] if item["path"] == skill_path)
+        description = skill["description"]
+
+        doubled_spaces = description.replace(" ", "  ")
+        for proposed, frontmatter in (
+            ("Inconsistent canonical description", native),
+            (doubled_spaces, native.replace(description.encode(), doubled_spaces.encode())),
+        ):
+            with self.subTest(description=proposed):
+                skill["description"] = proposed
+                (self.artifact / skill_path).write_bytes(frontmatter)
+                next(item for item in manifest["files"] if item["path"] == skill_path)["sha256"] = sha(frontmatter)
+                catalog_raw = (json.dumps(catalog, indent=2) + "\n").encode()
+                catalog_path.write_bytes(catalog_raw)
+                manifest["catalog"]["sha256"] = sha(catalog_raw)
+                manifest_raw = (json.dumps(manifest, indent=2) + "\n").encode()
+                manifest_path.write_bytes(manifest_raw)
+                pin = sha(manifest_raw)
+
+                resolved = subprocess.run([
+                    sys.executable, "-B", str(ROOT / "scripts/resolve_release.py"), str(self.artifact),
+                    "--release", "andes@0.0.0", "--manifest-sha256", pin,
+                    "--adapter", "codex-project-local@1.0.0", "--runtime-version", "0.172.0",
+                    "--platform", "darwin", "--architecture", "arm64",
+                ], capture_output=True, timeout=10)
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                self.assertEqual(json.loads(resolved.stdout)["manifest_sha256"], pin)
+
+                report = self.run_cli(pin=pin, status=1, code="unsupported_layout")
+                self.assertEqual([(finding["scope"], finding["path"]) for finding in report["findings"]],
+                                 [("artifact", skill_path)])
+                self.assertNotIn(proposed, json.dumps(report))
 
     def review_record(self, *, decision="compatible", findings=()):
         report = self.run_cli(status=1, code="instruction_review_required")

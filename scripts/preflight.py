@@ -162,7 +162,7 @@ def reject_present(root, paths, scope, code, message):
             raise Blocked(code, scope, path, message)
 
 
-def skill_name(raw):
+def skill_metadata(raw):
     lines = raw.split(b"\n")
     if len(lines) < 5 or lines[0].removesuffix(b"\r") != b"---":
         return None
@@ -177,10 +177,9 @@ def skill_name(raw):
                     or b": " in description or b" #" in description):
                 return None
             try:
-                description.decode("utf-8")
+                return name.decode("ascii"), description.decode("utf-8")
             except UnicodeDecodeError:
                 return None
-            return name.decode("ascii")
         key, separator, value = line.partition(b": ")
         if not separator or key in fields or key not in (b"name", b"description"):
             return None
@@ -214,10 +213,11 @@ def existing_skill_names(root, path, scope):
                     raw = read_at(directory, name, scope, SKILL_HEADER_BUDGET)
                 except Blocked:
                     raise Blocked("unknown_skill_metadata", scope, path, "Use a regular SKILL.md without links.") from None
-                skill = skill_name(raw)
-                if skill is None:
+                metadata = skill_metadata(raw)
+                if metadata is None:
                     raise Blocked("unknown_skill_metadata", scope, path, "Review unsupported skill front matter.")
-                names.append(skill)
+                name, _ = metadata
+                names.append(name)
             elif stat.S_ISDIR(info.st_mode):
                 with releases.open_directory(name, path, directory) as child:
                     scan(child, depth + 1)
@@ -337,12 +337,17 @@ def projection(resolution, catalog, artifact, project):
             elif path == ROUTER:
                 router = verified_bytes(artifact, item, INSTRUCTION_BUDGET)
             continue
-        name = catalog_by_id[item["identity"]]["invocation"]
+        canonical = catalog_by_id[item["identity"]]
+        name, description = canonical["invocation"], canonical["description"]
         source = "skills/" + name + "/"
         destination = ".agents/skills/" + name
         raw = verified_bytes(artifact, item, 1024 * 1024)
-        if path != source + "SKILL.md" or skill_name(raw[:SKILL_HEADER_BUDGET]) != name:
-            raise Blocked("unsupported_layout", "artifact", path, "Use the canonical skill path and matching name and description.")
+        metadata = skill_metadata(raw[:SKILL_HEADER_BUDGET])
+        # Codex collapses description whitespace before exposing it.
+        if (path != source + "SKILL.md" or metadata != (name, description)
+                or description != " ".join(description.split())):
+            raise Blocked("unsupported_layout", "artifact", path,
+                          "Match the catalog invocation and description at the canonical skill path with single-space text.")
         reject_present(project, (destination,), "project", "destination_conflict",
                        "This skill destination is occupied. Review its ownership before proceeding.")
         names.add(name)

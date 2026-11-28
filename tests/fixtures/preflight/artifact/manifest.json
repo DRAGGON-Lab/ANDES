@@ -10,7 +10,7 @@
   },
   "catalog": {
     "path": "catalog.json",
-    "sha256": "5ac89d00a0bb3f96c543884921b745d8db5d388d2e949c8a6302ff97903a70b5",
+    "sha256": "949dfe4b2f9e3bb0280f50a42a0ba0c9973aa521cf7974b2be4c96396399a013",
     "schema_version": "1.0.0"
   },
   "adapter": {
