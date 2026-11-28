@@ -18,16 +18,20 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def snapshot(root):
+def snapshot(root, *, digest_files=False):
     entries = {}
     for path in (root, *sorted(root.rglob("*"))):
         info = path.lstat()
         content = None
         if stat.S_ISREG(info.st_mode):
-            content = path.read_bytes()
+            if digest_files:
+                with path.open('rb') as stream:
+                    content = hashlib.file_digest(stream, 'sha256').hexdigest()
+            else:
+                content = path.read_bytes()
         elif stat.S_ISLNK(info.st_mode):
             content = os.readlink(path)
-        entries[path.relative_to(root)] = (info.st_mode, info.st_nlink, info.st_mtime_ns, content)
+        entries[path.relative_to(root)] = (info.st_mode, info.st_nlink, info.st_mtime_ns, info.st_gid, content)
     return entries
 
 

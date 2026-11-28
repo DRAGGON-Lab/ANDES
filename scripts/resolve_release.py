@@ -8,6 +8,7 @@ import argparse
 from collections import defaultdict
 from contextlib import contextmanager
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -138,7 +139,30 @@ def declared_inventory(manifest, pin):
     return files, children
 
 
-def verify_inventory(directory, parent, children, files, records):
+class ReadLimitExceeded(ValueError):
+    def __init__(self, path, limit):
+        self.path = path
+        self.limit = limit
+        super().__init__(f"{path}: exceeds {limit} bytes")
+
+
+def read_bounded(stream, path, limit):
+    if os.fstat(stream.fileno()).st_size > limit:
+        raise ReadLimitExceeded(path, limit)
+    with BytesIO() as buffer:
+        while True:
+            chunk = stream.read(min(128 * 1024, limit + 1 - buffer.tell()))
+            if not chunk:
+                return buffer.getvalue()
+            buffer.write(chunk)
+            if buffer.tell() > limit:
+                raise ReadLimitExceeded(path, limit)
+
+def read_record(stream, path, limit):
+    return stream.read() if limit is None else read_bounded(stream, path, limit)
+
+
+def verify_inventory(directory, parent, children, files, records, limits):
     expected = children[parent]
     actual = set(os.listdir(directory))
     prefix = parent + "/" if parent else ""
@@ -158,18 +182,18 @@ def verify_inventory(directory, parent, children, files, records):
             if stat.S_ISLNK(info.st_mode):
                 raise ValueError(f"{path}: symlink")
             with open_directory(name, path, directory) as child:
-                verify_inventory(child, path, children, files, records)
+                verify_inventory(child, path, children, files, records, limits)
         else:
             with open_regular(directory, name, path) as stream:
                 if path in records:
-                    records[path] = stream.read()
+                    records[path] = read_record(stream, path, limits.get(path))
                     digest = hashlib.sha256(records[path]).hexdigest()
                 else:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
             check_digest(path, files[path], digest)
 
 
-def resolve_with_catalog(args):
+def resolve_with_catalog(args, *, metadata_limits=None):
     if re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256) is None:
         raise ValueError("--manifest-sha256 requires 64 lowercase SHA-256 hex digits")
     profiles = sorted(set(args.profile))
@@ -182,9 +206,10 @@ def resolve_with_catalog(args):
             and os.stat in os.supports_follow_symlinks and os.listdir in os.supports_fd):
         raise ValueError("resolver requires descriptor-relative, no-follow local filesystem operations")
 
+    manifest_limit, catalog_limit, adapter_limit = metadata_limits or (None, None, None)
     with open_directory(args.artifact, "artifact directory") as directory:
         with open_regular(directory, MANIFEST, MANIFEST) as stream:
-            raw = stream.read()
+            raw = read_record(stream, MANIFEST, manifest_limit)
         check_digest(MANIFEST, args.manifest_sha256, hashlib.sha256(raw).hexdigest())
         manifest = parse_json(raw, MANIFEST)
         validate_manifest(manifest)
@@ -195,7 +220,8 @@ def resolve_with_catalog(args):
         catalog_path = manifest["catalog"]["path"]
         adapter_path = manifest["adapter"]["path"]
         records = {catalog_path: None, adapter_path: None}
-        verify_inventory(directory, "", children, files, records)
+        limits = {catalog_path: catalog_limit, adapter_path: adapter_limit}
+        verify_inventory(directory, "", children, files, records, limits)
 
     adapter = parse_json(records[adapter_path], adapter_path)
     if adapter != SUPPORTED_ADAPTER:
