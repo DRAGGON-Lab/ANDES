@@ -187,7 +187,7 @@ def skill_metadata(raw):
     return None
 
 
-def existing_skill_names(root, path, scope):
+def existing_skill_names(root, path, scope, excluded=()):
     info = entry(root, path, scope)
     if info is None:
         return []
@@ -205,6 +205,8 @@ def existing_skill_names(root, path, scope):
         if len({fold(name) for name in entries}) != len(entries):
             raise Blocked("unsafe_path", scope, path, "Resolve ambiguous names in the skill root.")
         for name in entries:
+            if depth == 0 and name in excluded:
+                continue
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if fold(name) == "skill.md":
                 if name != "SKILL.md":
@@ -230,10 +232,13 @@ def existing_skill_names(root, path, scope):
     return names
 
 
-def project_snapshot(project, codex_home, result):
+def check_git_project(project):
     marker = entry(project, ".git", "project")
     if marker is None or not (stat.S_ISDIR(marker.st_mode) or stat.S_ISREG(marker.st_mode) and marker.st_nlink == 1):
         raise Blocked("unsafe_path", "project", ".git", "Choose the root of a Git project or worktree.")
+
+
+def check_configuration(project, codex_home):
     reject_present(project, ("AGENTS.override.md",), "project", "instruction_override",
                    "Review the root override before supplying a project root.")
     reject_present(codex_home, ("AGENTS.override.md", "AGENTS.md"), "codex-home", "global_instructions",
@@ -242,6 +247,11 @@ def project_snapshot(project, codex_home, result):
         reject_present(root, tuple(prefix + name for name in ("config.toml", "rules", "hooks.json", "plugins", "config.d")),
                        scope, "unknown_configuration",
                        "Review this configuration separately or choose an isolated root.")
+
+
+def project_snapshot(project, codex_home, result):
+    check_git_project(project)
+    check_configuration(project, codex_home)
     reject_present(project, (".andes",), "project", "destination_conflict",
                    "The project already contains .andes. Review its ownership before proceeding.")
     if entry(project, "AGENTS.md", "project") is None:
@@ -320,7 +330,7 @@ def supported_markdown(path):
     )
 
 
-def projection(resolution, catalog, artifact, project):
+def projection(resolution, catalog, artifact, project, owned_bundles=()):
     operations = []
     names = set()
     norms = {}
@@ -351,8 +361,9 @@ def projection(resolution, catalog, artifact, project):
                 or description != " ".join(description.split())):
             raise Blocked("unsupported_layout", "artifact", path,
                           "Use a non-null plain-text description with single spaces and no trailing colon.")
-        reject_present(project, (destination,), "project", "destination_conflict",
-                       "This skill destination is occupied. Review its ownership before proceeding.")
+        if name not in owned_bundles:
+            reject_present(project, (destination,), "project", "destination_conflict",
+                           "This skill destination is occupied. Review its ownership before proceeding.")
         names.add(name)
         operations.append(copy_operation(item, destination + "/SKILL.md"))
         for resource in resolution["resources"]:
@@ -382,14 +393,44 @@ def copy_operation(item, destination):
     return {"action": "copy", "source": item["path"], "destination": destination, "sha256": item["sha256"]}
 
 
-def inspect_skills(project, home, codex_home, selected):
+def inspect_skills(project, home, codex_home, selected, owned_bundles=()):
     names = set()
     for root, scope, path in ((project, "project", ".agents/skills"),
                               (home, "home", ".agents/skills"), (codex_home, "codex-home", "skills")):
-        for name in existing_skill_names(root, path, scope):
+        for name in existing_skill_names(root, path, scope, owned_bundles if scope == "project" else ()):
             if name in selected or name in names:
                 raise Blocked("skill_name_conflict", scope, path, "Review duplicate skill names in the inspected roots.")
             names.add(name)
+
+
+def supported_host(args, scopes, result):
+    artifact = getattr(args, "artifact", None)
+    if (args.home.is_relative_to(args.project) or args.project.is_relative_to(args.codex_home)
+            or args.codex_home.is_relative_to(args.project)
+            or artifact is not None and (
+                args.home.is_relative_to(artifact) or any(
+                    artifact.is_relative_to(path) or path.is_relative_to(artifact)
+                    for path in (args.project, args.codex_home)))):
+        raise Blocked("unsafe_path", "project", ".", "Keep the home outside the project and artifact and keep managed roots separate.")
+    result["host"] = host = detect_host(args.codex_bin, [path for path, _ in scopes])
+    adapter = releases.SUPPORTED_ADAPTER
+    if (host["platform"], host["architecture"], host["codex_version"]) != (
+        adapter["platform"], adapter["architecture"], adapter["runtime"]["version"]
+    ):
+        raise Blocked("host_unsupported", "host", ".", "Use Codex CLI 0.172.0 on Darwin arm64.")
+    return host
+
+
+def resolve_artifact(args, host):
+    try:
+        return releases.resolve_with_catalog(SimpleNamespace(
+            artifact=args.artifact, release=args.release, manifest_sha256=args.manifest_sha256,
+            profile=args.profile, adapter=releases.validate_catalog.identity(releases.SUPPORTED_ADAPTER),
+            runtime_version=host["codex_version"], platform=host["platform"], architecture=host["architecture"],
+        ))
+    except (OSError, ValueError, RecursionError):
+        raise Blocked("artifact_rejected", "artifact", "manifest.json",
+                      "Check the external pin, artifact inventory and profile selection with resolve_release.py.") from None
 
 
 def preflight(args, result):
@@ -399,19 +440,7 @@ def preflight(args, result):
     with ExitStack() as stack:
         roots = [stack.enter_context(root_directory(path, scope)) for path, scope in scopes]
         project, home, codex_home = roots[:3]
-        if (args.home.is_relative_to(args.project) or args.project.is_relative_to(args.codex_home)
-                or args.codex_home.is_relative_to(args.project)
-                or args.command == "install" and (
-                    args.home.is_relative_to(args.artifact) or any(
-                        args.artifact.is_relative_to(path) or path.is_relative_to(args.artifact)
-                        for path in (args.project, args.codex_home)))):
-            raise Blocked("unsafe_path", "project", ".", "Keep the home outside the project and artifact and keep managed roots separate.")
-        result["host"] = host = detect_host(args.codex_bin, [path for path, _ in scopes])
-        adapter = releases.SUPPORTED_ADAPTER
-        if (host["platform"], host["architecture"], host["codex_version"]) != (
-            adapter["platform"], adapter["architecture"], adapter["runtime"]["version"]
-        ):
-            raise Blocked("host_unsupported", "host", ".", "Use Codex CLI 0.172.0 on Darwin arm64.")
+        host = supported_host(args, scopes, result)
         original = project_snapshot(project, codex_home, result)
         if args.command == "doctor":
             inspect_skills(project, home, codex_home, set())
@@ -419,15 +448,7 @@ def preflight(args, result):
                 raise Blocked("instruction_review_required", "project", "AGENTS.md",
                               "Run install --dry-run with a pinned release to prepare an instruction review.")
             return
-        try:
-            resolution, catalog = releases.resolve_with_catalog(SimpleNamespace(
-                artifact=args.artifact, release=args.release, manifest_sha256=args.manifest_sha256,
-                profile=args.profile, adapter=releases.validate_catalog.identity(adapter),
-                runtime_version=host["codex_version"], platform=host["platform"], architecture=host["architecture"],
-            ))
-        except (OSError, ValueError, RecursionError):
-            raise Blocked("artifact_rejected", "artifact", "manifest.json",
-                          "Check the external pin, artifact inventory and profile selection with resolve_release.py.") from None
+        resolution, catalog = resolve_artifact(args, host)
         operations, selected, block = projection(resolution, catalog, roots[3], project)
         inspect_skills(project, home, codex_home, selected)
         previous = original if original is not None else b""
