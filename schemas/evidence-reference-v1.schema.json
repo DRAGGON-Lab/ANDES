@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "kind": {"const": "evidence_reference"},
+    "project_id": {"$ref": "#/$defs/project_id"},
+    "issuer_schema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "version": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "required": ["id", "version"],
+      "additionalProperties": false
+    },
+    "access": {"enum": ["public", "controlled"]},
+    "availability": {"enum": ["available", "missing", "unverified"]},
+    "provenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"relation": {"enum": ["derived_from", "uses"]}, "evidence": {"$ref": "#/$defs/key"}},
+        "required": ["relation", "evidence"],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "evidence_sha256": {"$ref": "#/$defs/sha256"},
+    "artifact": {"$ref": "#/$defs/artifact"},
+    "locator": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "reason": {"type": "string", "minLength": 1, "pattern": "\\S"}
+  },
+  "required": ["schema_version", "kind", "project_id", "issuer_schema", "access", "availability", "provenance"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"availability": {"const": "available"}}, "required": ["availability"]},
+      "then": {"required": ["evidence_sha256"]}
+    },
+    {
+      "if": {"properties": {"availability": {"enum": ["missing", "unverified"]}}, "required": ["availability"]},
+      "then": {"required": ["reason"]}
+    }
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json",
+  "title": "ANDES shared evidence reference v1",
+  "$defs": {
+    "project_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\\s\\S])"
+    },
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])"},
+    "key": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\\s\\S])"
+        },
+        "evidence_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])"}
+      },
+      "required": ["project_id", "evidence_sha256"],
+      "additionalProperties": false
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?![\\s\\S])", "maxLength": 128},
+        "type": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?![\\s\\S])", "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])"}
+      },
+      "required": ["id", "type", "sha256"],
+      "additionalProperties": false
+    }
+  }
+}

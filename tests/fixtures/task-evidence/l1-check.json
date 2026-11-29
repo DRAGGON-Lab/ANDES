@@ -1,0 +1,44 @@
+{
+  "attempt_id": "attempt-one",
+  "attempt_sha256": "5e848da3b9ff76abc737d0a6e2b64f5ec30c91e60fc699cd02473a816a783f77",
+  "check_id": "smoke",
+  "contract_sha256": "d2c53d2981d839507b722545449addfe73161857b2f5d08701b1662de28ad12b",
+  "criteria": [
+    "smoke-criterion"
+  ],
+  "environment": {
+    "sha256": "ba5285161ba6eed0085fb13784ce5c92f70ebc268b94fd66aa1d68a32884204d",
+    "tools": {
+      "fixture-tool": "1.0.0"
+    }
+  },
+  "evidence_type": "measurement",
+  "inputs": {
+    "fixture": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+  },
+  "kind": "evidence_receipt",
+  "limitations": [],
+  "method": "fixture check",
+  "observed_at": "2020-01-01T13:00:00Z",
+  "outcome": "succeeded",
+  "outputs": [
+    {
+      "id": "log",
+      "sha256": "adf531a2f650f650b4abf9a8eed80d78ee2d6e095820a720ca55b4c238c5942b",
+      "type": "log"
+    }
+  ],
+  "producer": {
+    "id": "owner",
+    "type": "agent"
+  },
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "purpose": "check",
+  "schema_version": "1.0.0",
+  "source": {
+    "commit": "1234567890abcdef1234567890abcdef12345678",
+    "dirty_state": "clean",
+    "kind": "git"
+  },
+  "task_id": "synthetic-task"
+}

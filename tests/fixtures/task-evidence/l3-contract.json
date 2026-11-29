@@ -1,0 +1,144 @@
+{
+  "criteria": [
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "functional_correctness"
+          ],
+          "evidence_type": "measurement",
+          "id": "smoke",
+          "purpose": "check"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "smoke-criterion"
+    },
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "engineering_quality"
+          ],
+          "evidence_type": "review",
+          "id": "second-review",
+          "purpose": "independent_review"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "second-review-criterion"
+    },
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "reproducibility"
+          ],
+          "evidence_type": "measurement",
+          "id": "reproduce",
+          "purpose": "reproducibility"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "reproduce-criterion"
+    },
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "scientific_validity"
+          ],
+          "evidence_type": "measurement",
+          "id": "validate-domain",
+          "purpose": "domain_validation"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "validate-domain-criterion"
+    },
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "scientific_validity"
+          ],
+          "evidence_type": "measurement",
+          "id": "held-out",
+          "purpose": "protected_evaluation"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "held-out-criterion"
+    },
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "scientific_validity"
+          ],
+          "evidence_type": "review",
+          "id": "scientific-review",
+          "purpose": "scientific_criticism"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "scientific-review-criterion"
+    }
+  ],
+  "grant": {
+    "authorization_id": "fixture-grant",
+    "scope": {
+      "limits": {
+        "wall_seconds": 120
+      },
+      "permissions": [
+        "local-test"
+      ],
+      "write_paths": [
+        "src"
+      ]
+    }
+  },
+  "human_gate": true,
+  "inputs": {
+    "fixture": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+  },
+  "invariants": [
+    "Preserve raw observations."
+  ],
+  "kind": "task_contract",
+  "learning_mode": "pair",
+  "motivation": "Review a consequential result.",
+  "non_goals": [
+    "Publish a claim."
+  ],
+  "objective": "Verify the synthetic task through its specified checks.",
+  "owner": {
+    "id": "owner",
+    "type": "agent"
+  },
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "reviewer": {
+    "id": "reviewer",
+    "type": "human"
+  },
+  "rigour": {
+    "requested": "L3",
+    "required": "L3"
+  },
+  "schema_version": "1.0.0",
+  "scope": [
+    "Read and verify fixture."
+  ],
+  "source": {
+    "kind": "snapshot",
+    "snapshot_sha256": "2ed8e05a91b89698956b8809e5092b8f9b3dbaf2f023c676cf17ba9b335bdee1"
+  },
+  "task_id": "synthetic-task"
+}

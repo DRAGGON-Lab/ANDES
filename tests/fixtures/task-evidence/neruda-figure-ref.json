@@ -1,0 +1,18 @@
+{
+  "access": "public",
+  "artifact": {
+    "id": "coordinate-scaling",
+    "sha256": "be4c0addaa9b7c502b1987e87c12c25a88695418312db3f60d6b2b3d62db7a25",
+    "type": "figure"
+  },
+  "availability": "available",
+  "evidence_sha256": "bfe1ca84659b887dd4f95057be24c46143f6badc9492a6623f7019d17f71a386",
+  "issuer_schema": {
+    "id": "neruda.figure-receipt",
+    "version": "1"
+  },
+  "kind": "evidence_reference",
+  "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981",
+  "provenance": [],
+  "schema_version": "1.0.0"
+}

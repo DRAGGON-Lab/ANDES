@@ -1,0 +1,603 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DRAGGON-Lab/ANDES/schemas/task-evidence-v1.schema.json",
+  "title": "ANDES task lifecycle records and caller validation context v1",
+  "oneOf": [
+    {"$ref": "#/$defs/task_contract"},
+    {"$ref": "#/$defs/attempt"},
+    {"$ref": "#/$defs/evidence_receipt"},
+    {"$ref": "#/$defs/quality_assessment"},
+    {"$ref": "#/$defs/handoff"},
+    {"$ref": "#/$defs/validation_context"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?![\\s\\S])", "maxLength": 128},
+    "project_id": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/project_id"
+    },
+    "sha256": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/sha256"
+    },
+    "artifact": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/artifact"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"enum": ["human", "agent", "tool"]}},
+      "required": ["id", "type"],
+      "additionalProperties": false
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "git"},
+            "commit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})(?![\\s\\S])"},
+            "dirty_state": {"enum": ["clean", "dirty"]},
+            "snapshot_sha256": {"$ref": "#/$defs/sha256"}
+          },
+          "required": ["kind", "commit", "dirty_state"],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {"properties": {"dirty_state": {"const": "dirty"}}, "required": ["dirty_state"]},
+              "then": {"required": ["snapshot_sha256"]}
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "snapshot"}, "snapshot_sha256": {"$ref": "#/$defs/sha256"}},
+          "required": ["kind", "snapshot_sha256"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "unknown"}, "reason": {"type": "string", "minLength": 1, "pattern": "\\S"}},
+          "required": ["kind", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "tools": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"type": "string", "minLength": 1, "pattern": "\\S"}
+        }
+      },
+      "required": ["sha256", "tools"],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "write_paths": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+(?![\\s\\S])"},
+          "uniqueItems": true
+        },
+        "permissions": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "limits": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        }
+      },
+      "required": ["write_paths", "permissions", "limits"],
+      "additionalProperties": false
+    },
+    "grant": {
+      "type": "object",
+      "properties": {"authorization_id": {"$ref": "#/$defs/id"}, "scope": {"$ref": "#/$defs/scope"}},
+      "required": ["authorization_id", "scope"],
+      "additionalProperties": false
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "purpose": {
+          "enum": ["check", "independent_review", "reproducibility", "domain_validation", "protected_evaluation", "scientific_criticism", "human_understanding"]
+        },
+        "evidence_type": {"enum": ["measurement", "review", "human_attestation"]},
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "enum": ["functional_correctness", "engineering_quality", "mathematical_correctness", "scientific_validity", "reproducibility", "human_understanding"]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "required": ["id", "purpose", "evidence_type", "dimensions"],
+      "additionalProperties": false
+    },
+    "criterion": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "condition": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "gate": {"enum": ["hard", "soft"]},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}, "uniqueItems": true, "minItems": 1}
+      },
+      "required": ["id", "condition", "gate", "checks"],
+      "additionalProperties": false
+    },
+    "assessment_dimension": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["pass", "fail", "partial", "not_run", "not_applicable"]},
+        "rationale": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "evidence": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        },
+        "omission_reason": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "required": ["status", "rationale", "evidence"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "pass"}}, "required": ["status"]},
+          "then": {"required": [], "properties": {"evidence": {"minItems": 1}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "not_run"}}, "required": ["status"]},
+          "then": {"required": ["omission_reason"]}
+        }
+      ]
+    },
+    "contract_ref": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "required": ["project_id", "task_id", "contract_sha256"],
+      "additionalProperties": false
+    },
+    "rigour": {
+      "type": "object",
+      "properties": {"requested": {"enum": ["L0", "L1", "L2", "L3"]}, "required": {"enum": ["L0", "L1", "L2", "L3"]}},
+      "required": ["requested", "required"],
+      "additionalProperties": false
+    },
+    "expected_check": {
+      "type": "object",
+      "properties": {
+        "receipt_sha256": {"$ref": "#/$defs/sha256"},
+        "attempt_sha256": {"$ref": "#/$defs/sha256"},
+        "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "producer": {"$ref": "#/$defs/actor"},
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/artifact"}, "uniqueItems": true}
+      },
+      "required": ["receipt_sha256", "attempt_sha256", "method", "environment", "producer", "outputs"],
+      "additionalProperties": false
+    },
+    "task_contract": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "task_contract"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "objective": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "source": {"$ref": "#/$defs/source"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "scope": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "non_goals": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true
+        },
+        "owner": {"$ref": "#/$defs/actor"},
+        "rigour": {"$ref": "#/$defs/rigour"},
+        "grant": {"$ref": "#/$defs/grant"},
+        "criteria": {"type": "array", "items": {"$ref": "#/$defs/criterion"}, "uniqueItems": true},
+        "human_gate": {"type": "boolean"},
+        "motivation": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "dependencies": {"type": "array", "items": {"$ref": "#/$defs/contract_ref"}, "uniqueItems": true},
+        "reviewer": {"$ref": "#/$defs/actor"},
+        "learning_mode": {"enum": ["learn", "pair", "delegate"]},
+        "invariants": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "supersedes": {"$ref": "#/$defs/sha256"}
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "project_id",
+        "task_id",
+        "objective",
+        "source",
+        "inputs",
+        "scope",
+        "non_goals",
+        "owner",
+        "rigour",
+        "grant",
+        "criteria",
+        "human_gate"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"rigour": {"properties": {"required": {"enum": ["L1", "L2", "L3"]}}}}},
+          "then": {"properties": {"criteria": {"minItems": 1}}}
+        },
+        {
+          "if": {"properties": {"rigour": {"properties": {"required": {"enum": ["L2", "L3"]}}}}},
+          "then": {
+            "required": ["motivation", "reviewer", "invariants"],
+            "properties": {"human_gate": {"const": true}}
+          }
+        }
+      ]
+    },
+    "attempt": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "attempt"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "attempt_id": {"$ref": "#/$defs/id"},
+        "source": {"$ref": "#/$defs/source"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "owner": {"$ref": "#/$defs/actor"},
+        "outcome": {"enum": ["succeeded", "failed", "timed_out", "interrupted", "partial", "not_run"]},
+        "resumes": {"$ref": "#/$defs/sha256"},
+        "reason": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "project_id",
+        "task_id",
+        "contract_sha256",
+        "attempt_id",
+        "source",
+        "inputs",
+        "owner",
+        "outcome"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"outcome": {"const": "not_run"}}, "required": ["outcome"]},
+          "then": {"required": ["reason"]}
+        }
+      ]
+    },
+    "evidence_receipt": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "evidence_receipt"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "attempt_id": {"$ref": "#/$defs/id"},
+        "attempt_sha256": {"$ref": "#/$defs/sha256"},
+        "check_id": {"$ref": "#/$defs/id"},
+        "criteria": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true, "minItems": 1},
+        "producer": {"$ref": "#/$defs/actor"},
+        "evidence_type": {"enum": ["measurement", "review", "human_attestation"]},
+        "purpose": {
+          "enum": ["check", "independent_review", "reproducibility", "domain_validation", "protected_evaluation", "scientific_criticism", "human_understanding"]
+        },
+        "source": {"$ref": "#/$defs/source"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "observed_at": {"type": "string", "format": "date-time", "pattern": "Z(?![\\s\\S])"},
+        "outcome": {"enum": ["succeeded", "failed", "timed_out", "interrupted", "partial", "not_run"]},
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/artifact"}, "uniqueItems": true},
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true
+        },
+        "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "omission_reason": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "exit_code": {"type": "integer"},
+        "references": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        },
+        "reviews": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "project_id",
+        "task_id",
+        "contract_sha256",
+        "attempt_id",
+        "attempt_sha256",
+        "check_id",
+        "criteria",
+        "producer",
+        "evidence_type",
+        "purpose",
+        "source",
+        "inputs",
+        "observed_at",
+        "outcome",
+        "outputs",
+        "limitations"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"outcome": {"const": "not_run"}}, "required": ["outcome"]},
+          "then": {"required": ["omission_reason"]}
+        },
+        {
+          "if": {"properties": {"outcome": {"not": {"const": "not_run"}}}, "required": ["outcome"]},
+          "then": {"required": ["method", "environment"]}
+        }
+      ]
+    },
+    "quality_assessment": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "quality_assessment"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "dimensions": {
+          "type": "object",
+          "properties": {
+            "functional_correctness": {"$ref": "#/$defs/assessment_dimension"},
+            "engineering_quality": {"$ref": "#/$defs/assessment_dimension"},
+            "mathematical_correctness": {"$ref": "#/$defs/assessment_dimension"},
+            "scientific_validity": {"$ref": "#/$defs/assessment_dimension"},
+            "reproducibility": {"$ref": "#/$defs/assessment_dimension"},
+            "human_understanding": {"$ref": "#/$defs/assessment_dimension"}
+          },
+          "required": [
+            "functional_correctness",
+            "engineering_quality",
+            "mathematical_correctness",
+            "scientific_validity",
+            "reproducibility",
+            "human_understanding"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["schema_version", "kind", "project_id", "task_id", "contract_sha256", "dimensions"],
+      "additionalProperties": false
+    },
+    "handoff": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "handoff"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "source": {"$ref": "#/$defs/source"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "owner": {"$ref": "#/$defs/actor"},
+        "grant": {"$ref": "#/$defs/grant"},
+        "completed_work": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true
+        },
+        "changed_artifacts": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        },
+        "evidence": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "decision": {"type": "string", "minLength": 1, "pattern": "\\S"},
+              "provenance": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"}
+            },
+            "required": ["decision", "provenance"],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {"enum": ["finding", "stale_evidence", "owner_conflict", "missing_authorization"]},
+              "detail": {"type": "string", "minLength": 1, "pattern": "\\S"}
+            },
+            "required": ["kind", "detail"],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        },
+        "omitted_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "check_id": {"$ref": "#/$defs/id"},
+              "reason": {"type": "string", "minLength": 1, "pattern": "\\S"}
+            },
+            "required": ["check_id", "reason"],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        },
+        "prerequisites": {"type": "array", "items": {"$ref": "#/$defs/contract_ref"}, "uniqueItems": true},
+        "next_action": {
+          "type": "object",
+          "properties": {
+            "description": {"type": "string", "minLength": 1, "pattern": "\\S"},
+            "status": {"enum": ["proposed", "authorized"]},
+            "scope": {"$ref": "#/$defs/scope"},
+            "authorization_id": {"$ref": "#/$defs/id"}
+          },
+          "required": ["description", "status", "scope"],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {"properties": {"status": {"const": "authorized"}}, "required": ["status"]},
+              "then": {"required": ["authorization_id"]}
+            }
+          ]
+        },
+        "human_gates": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "project_id",
+        "task_id",
+        "contract_sha256",
+        "source",
+        "inputs",
+        "owner",
+        "grant",
+        "completed_work",
+        "changed_artifacts",
+        "evidence",
+        "decisions",
+        "blockers",
+        "omitted_checks",
+        "prerequisites",
+        "next_action",
+        "human_gates"
+      ],
+      "additionalProperties": false
+    },
+    "validation_context": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "validation_context"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "minimum_rigour": {"enum": ["L0", "L1", "L2", "L3"]},
+        "source": {"$ref": "#/$defs/source"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "owner": {"$ref": "#/$defs/actor"},
+        "previous_contract_sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]},
+        "execution_grant": {
+          "type": "object",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "provenance": {"type": "string", "minLength": 1, "pattern": "\\S"},
+            "scope": {"$ref": "#/$defs/scope"}
+          },
+          "required": ["id", "provenance", "scope"],
+          "additionalProperties": false
+        },
+        "checks": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/expected_check"}
+        },
+        "external_evidence": {
+          "type": "array",
+          "items": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json"},
+          "uniqueItems": true
+        },
+        "accepted_dependencies": {"type": "array", "items": {"$ref": "#/$defs/contract_ref"}, "uniqueItems": true},
+        "revision_approval": {
+          "type": "object",
+          "properties": {
+            "prior_sha256": {"$ref": "#/$defs/sha256"},
+            "new_sha256": {"$ref": "#/$defs/sha256"},
+            "provenance": {"type": "string", "minLength": 1, "pattern": "\\S"}
+          },
+          "required": ["prior_sha256", "new_sha256", "provenance"],
+          "additionalProperties": false
+        },
+        "handoff_approval": {
+          "type": "object",
+          "properties": {
+            "handoff_sha256": {"$ref": "#/$defs/sha256"},
+            "provenance": {"type": "string", "minLength": 1, "pattern": "\\S"}
+          },
+          "required": ["handoff_sha256", "provenance"],
+          "additionalProperties": false
+        },
+        "human_acceptance": {
+          "type": "object",
+          "properties": {
+            "contract_sha256": {"$ref": "#/$defs/sha256"},
+            "records": {
+              "type": "array",
+              "items": {
+                "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/key"
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            },
+            "provenance": {"type": "string", "minLength": 1, "pattern": "\\S"}
+          },
+          "required": ["contract_sha256", "records", "provenance"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "project_id",
+        "task_id",
+        "contract_sha256",
+        "minimum_rigour",
+        "source",
+        "inputs",
+        "owner",
+        "previous_contract_sha256",
+        "execution_grant",
+        "checks",
+        "external_evidence",
+        "accepted_dependencies"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
