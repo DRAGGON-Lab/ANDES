@@ -133,6 +133,20 @@ def make_handoff(context, contract, receipt):
                                "scope": contract["grant"]["scope"], "authorization_id": "fixture-grant"})
 
 
+def approve(context, support):
+    context["human_acceptance"] = {
+        "contract_sha256": context["contract_sha256"], "provenance": "Operator binds exact fixture evidence.",
+        "records": [{"project_id": project, "evidence_sha256": sha} for project, sha in sorted(support)],
+    }
+
+
+def link_receipt(bundle, name, *refs):
+    context, _, _, receipts, assessment = bundle
+    previous = digest(receipts[name])
+    receipts[name]["references"] = list(refs)
+    rebind(context, receipts, assessment, name, previous)
+
+
 class TaskEvidenceTests(unittest.TestCase):
     def evaluate(self, bundle, *extra):
         context, contract, attempt, receipts, assessment = bundle
@@ -341,6 +355,209 @@ class TaskEvidenceTests(unittest.TestCase):
         bundle = make_bundle(project_contract("L0"))
         bundle[0]["minimum_rigour"] = "L0"
         self.expect("exploratory_contract", bundle)
+
+    def test_correction_protects_objective_learning_mode_and_removal(self):
+        for field, previous, updated in (
+            ("objective", "Verify synthetic work.", "Expand the task objective."),
+            ("learning_mode", "pair", "delegate"),
+            ("learning_mode", "pair", None),
+        ):
+            with self.subTest(field=field, updated=updated):
+                prior = project_contract()
+                prior[field] = previous
+                revised = copy.deepcopy(prior)
+                revised["supersedes"] = digest(prior)
+                if updated is None:
+                    del revised[field]
+                else:
+                    revised[field] = updated
+                bundle = make_bundle(revised)
+                self.expect("revision_approval_required", bundle, prior)
+                approval = {"prior_sha256": digest(prior), "new_sha256": digest(revised),
+                            "provenance": "Operator approves only this revision."}
+                bundle[0]["revision_approval"] = approval
+                self.assertTrue(self.evaluate(bundle, prior)[0])
+                successor = make_bundle(revised | {"objective": "Different objective."})
+                successor[0]["revision_approval"] = approval
+                self.expect("revision_approval_required", successor, prior)
+
+    def test_correction_accepts_trusted_cross_project_native_evidence(self):
+        bundle = make_bundle()
+        foreign_bundle = make_bundle()
+        foreign = copy.deepcopy(foreign_bundle[3]["smoke"])
+        foreign["project_id"] = NERUDA
+        ancestor = reference(sample("data"), project=NERUDA, issuer={"id": "example.dataset", "version": "1"})
+        foreign["references"] = [ancestor]
+        foreign_ref = reference(digest(foreign), project=NERUDA, artifact=foreign["outputs"][0],
+                                provenance=[{"relation": "uses", "evidence": {
+                                    "project_id": NERUDA, "evidence_sha256": ancestor["evidence_sha256"],
+                                }}], access="controlled")
+        link_receipt(bundle, "smoke", foreign_ref)
+        self.expect("unresolved_evidence_reference", bundle)
+        bundle[0]["external_evidence"] = [foreign_ref]
+        self.expect("unresolved_evidence_reference", bundle)
+        bundle[0]["external_evidence"].append(ancestor)
+        self.assertTrue(self.evaluate(bundle)[0])
+        self.assertTrue(self.evaluate(bundle, foreign)[0])
+        for incorrect in (
+            foreign_ref | {"issuer_schema": {"id": "andes.evidence_receipt", "version": "9.0.0"}},
+            foreign_ref | {"artifact": foreign_ref["artifact"] | {"sha256": sample("wrong bytes")}},
+            foreign_ref | {"access": "public"},
+            foreign_ref | {"availability": "unverified", "reason": "Verification outstanding."},
+        ):
+            with self.subTest(incorrect=incorrect):
+                link_receipt(bundle, "smoke", incorrect)
+                self.expect("unresolved_evidence_reference", bundle)
+        link_receipt(bundle, "smoke", foreign_ref)
+        bundle[0]["external_evidence"][0] = foreign_ref | {"issuer_schema": {
+            "id": validator.NATIVE_ISSUER["id"], "version": "2.0.0",
+        }}
+        self.expect("invalid_external_evidence", bundle)
+
+    def test_correction_trusted_binding_conflicts_with_foreign_output_digest(self):
+        bundle = make_bundle()
+        foreign = copy.deepcopy(bundle[3]["smoke"])
+        foreign["project_id"] = NERUDA
+        ancestor = reference(sample("foreign data evidence"), project=NERUDA,
+                             issuer={"id": "example.dataset", "version": "1"}, access="controlled",
+                             artifact={"id": "data", "type": "dataset", "sha256": sample("exact dataset")})
+        foreign["references"] = [ancestor]
+        parent = dict(zip(("project_id", "evidence_sha256"), validator.evidence_key(ancestor)))
+        trusted = reference(digest(foreign), project=NERUDA,
+                            provenance=[{"relation": "uses", "evidence": parent}])
+        bundle[0]["external_evidence"] = [trusted, ancestor]
+        link_receipt(bundle, "smoke", trusted)
+        self.assertTrue(self.evaluate(bundle, foreign)[0])
+        for contradictory in (
+            ancestor | {"artifact": ancestor["artifact"] | {"sha256": sample("wrong dataset")}},
+            ancestor | {"access": "public"},
+            ancestor | {"issuer_schema": {"id": "example.data", "version": "1"}},
+        ):
+            with self.subTest(contradictory=contradictory):
+                bundle[0]["external_evidence"][1] = contradictory
+                self.expect("invalid_external_provenance", bundle, foreign)
+                self.expect("unresolved_evidence_reference", bundle, foreign)
+
+    def test_correction_current_project_receipt_cannot_bypass_freshness(self):
+        bundle = make_bundle()
+        local = copy.deepcopy(bundle[3]["smoke"])
+        local["source"] = GIT | {"commit": "a" * 40}
+        stale = reference(digest(local))
+        bundle[0]["external_evidence"] = [stale]
+        link_receipt(bundle, "smoke", stale)
+        for supplied in ((), (local,)):
+            self.expect("invalid_external_evidence", bundle, *supplied)
+            self.expect("unresolved_evidence_reference", bundle, *supplied)
+        bundle[0]["external_evidence"] = [stale | {"issuer_schema": {"id": "alias", "version": "1"}}]
+        self.expect("invalid_external_evidence", bundle, local)
+
+    def test_correction_same_project_relabel_cannot_resolve_an_omitted_native_receipt(self):
+        bundle = make_bundle()
+        old = copy.deepcopy(bundle[3]["smoke"])
+        old["source"] = GIT | {"commit": "b" * 40}
+        relabelled = reference(digest(old), issuer={"id": "example.relabelled", "version": "1"})
+        bundle[0]["external_evidence"] = [relabelled]
+        link_receipt(bundle, "smoke", relabelled)
+        self.expect("invalid_external_evidence", bundle)
+        self.expect("unresolved_evidence_reference", bundle)
+
+    def test_correction_exact_acceptance_uses_only_contributing_observations(self):
+        contract = project_contract()
+        contract["criteria"].append({"id": "optional-criterion", "condition": "Optional observations.",
+                                     "gate": "soft", "checks": [check("optional", "engineering_quality")]})
+        bundle = make_bundle(contract)
+        context, _, attempt, receipts, assessment = bundle
+        optional = receipts.pop("optional")
+        optional_attempt = attempt | {"attempt_id": "optional-attempt"}
+        optional.update(attempt_id=optional_attempt["attempt_id"], attempt_sha256=digest(optional_attempt))
+        expectation = context["checks"].pop("optional") | {"attempt_sha256": digest(optional_attempt)}
+        optional_assessment = assessment["dimensions"]["engineering_quality"]
+        assessment["dimensions"]["engineering_quality"] = {
+            "status": "not_run", "rationale": "Optional observation unused.", "evidence": [],
+            "omission_reason": "Current acceptance does not depend on this check.",
+        }
+        frozen_support = self.evaluate(bundle)[4]
+        approve(context, frozen_support)
+        self.assertTrue(self.evaluate(bundle)[1])
+        metadata = reference(sample("optional observation"), project=NERUDA,
+                             issuer={"id": "example.analysis", "version": "1"})
+        optional["references"] = [metadata]
+        context["external_evidence"] = [metadata]
+        receipts["optional"] = optional
+        context["checks"]["optional"] = expectation | {"receipt_sha256": digest(optional)}
+        unchanged = self.evaluate(bundle, optional_attempt)
+        self.assertEqual((unchanged[1], unchanged[4]), (True, frozen_support))
+        assessment["dimensions"]["engineering_quality"] = optional_assessment | {"evidence": [reference(digest(optional))]}
+        selected = self.evaluate(bundle, optional_attempt)
+        self.assertTrue({(PROJECT, digest(optional)), (PROJECT, digest(optional_attempt)),
+                         validator.evidence_key(metadata)} <= selected[4])
+        self.assertIn("human_acceptance_mismatch", selected[3])
+        del context["human_acceptance"]
+        assessment["dimensions"]["engineering_quality"] = {
+            "status": "not_applicable", "rationale": "Optional observation unused by the assessment.", "evidence": [],
+        }
+        link_receipt(bundle, "smoke", reference(digest(optional)))
+        required = self.evaluate(bundle, optional_attempt)
+        self.assertTrue(required[0])
+        self.assertTrue({(PROJECT, digest(optional)), (PROJECT, digest(optional_attempt)),
+                         validator.evidence_key(metadata)} <= required[4])
+        approve(context, required[4])
+        self.assertTrue(self.evaluate(bundle, optional_attempt)[1])
+        replacement = metadata | {"evidence_sha256": sample("changed optional ancestry")}
+        link_receipt(bundle, "optional", replacement)
+        link_receipt(bundle, "smoke", reference(digest(optional)))
+        context["external_evidence"] = [replacement]
+        self.expect("human_acceptance_mismatch", bundle, optional_attempt)
+        context["external_evidence"] = []
+        self.expect("unresolved_evidence_reference", bundle, optional_attempt)
+
+    def test_correction_optional_failure_and_omission_do_not_change_acceptance(self):
+        contract = project_contract()
+        contract["criteria"].append({"id": "optional-criterion", "condition": "Optional observations.",
+                                     "gate": "soft", "checks": [check("optional", "engineering_quality")]})
+        bundle = make_bundle(contract)
+        context, _, _, receipts, assessment = bundle
+        assessment["dimensions"]["engineering_quality"] = {
+            "status": "not_applicable", "rationale": "Outside required scope.", "evidence": [],
+        }
+        support = self.evaluate(bundle)[4]
+        approve(context, support)
+        for outcome in ("failed", "not_run"):
+            receipt = receipts["optional"]
+            previous = digest(receipt)
+            receipt["outcome"] = outcome
+            if outcome == "not_run":
+                receipt["omission_reason"] = "Stopped before starting the optional check."
+            rebind(context, receipts, assessment, "optional", previous)
+            self.assertEqual(self.evaluate(bundle)[:2], (True, True))
+            self.assertEqual(self.evaluate(bundle)[4], support)
+
+    def test_correction_human_attestation_requires_human_for_any_purpose(self):
+        contract = project_contract()
+        contract["criteria"][0]["checks"] = [check("smoke", "functional_correctness",
+                                                   evidence_type="human_attestation")]
+        bundle = make_bundle(contract)
+        self.assertTrue(self.evaluate(bundle)[0])
+        context, _, _, receipts, assessment = bundle
+        for kind in ("agent", "tool"):
+            old = digest(receipts["smoke"])
+            actor = {"id": "synthetic-observer", "type": kind}
+            receipts["smoke"]["producer"] = actor
+            context["checks"]["smoke"]["producer"] = actor
+            rebind(context, receipts, assessment, "smoke", old)
+            self.expect("human_attestation_requires_human", bundle)
+
+    def test_correction_specialized_controls_require_compatible_observation_types(self):
+        for purpose, kind in (("independent_review", "measurement"),
+                              ("reproducibility", "human_attestation"),
+                              ("domain_validation", "human_attestation"),
+                              ("protected_evaluation", "human_attestation"),
+                              ("scientific_criticism", "measurement"),
+                              ("human_understanding", "measurement")):
+            with self.subTest(purpose=purpose):
+                task = project_contract()
+                task["criteria"][0]["checks"] = [check("smoke", "functional_correctness", purpose, kind)]
+                self.expect("incompatible_check_evidence", make_bundle(task))
 
     def test_structure_refusals(self):
         context, contract, attempt, receipts, assessment = make_bundle()

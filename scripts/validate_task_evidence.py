@@ -24,6 +24,15 @@ FORMAT = FormatChecker()
 RIGOUR = ("L0", "L1", "L2", "L3")
 REVIEW_PURPOSES = {"independent_review", "scientific_criticism"}
 DOMAIN_PURPOSES = {"domain_validation", "scientific_criticism"}
+CHECK_EVIDENCE_TYPES = {
+    "check": {"measurement", "review", "human_attestation"},
+    "independent_review": {"review"},
+    "reproducibility": {"measurement", "review"},
+    "domain_validation": {"measurement", "review"},
+    "protected_evaluation": {"measurement", "review"},
+    "scientific_criticism": {"review"},
+    "human_understanding": {"human_attestation"},
+}
 NATIVE_ISSUER = {"id": "andes.evidence_receipt", "version": "1.0.0"}
 MAX_RECORD_BYTES = 4 * 1024 * 1024
 
@@ -99,6 +108,10 @@ def evidence_key(reference):
     return reference["project_id"], reference.get("evidence_sha256")
 
 
+def receipt_references(receipt):
+    return receipt.get("references", []) + receipt.get("reviews", [])
+
+
 def scope_within(claim, granted):
     return (set(claim["write_paths"]) <= set(granted["write_paths"])
             and set(claim["permissions"]) <= set(granted["permissions"])
@@ -137,9 +150,7 @@ class CurrentValidation:
             if reference["availability"] != "available":
                 self.flag("unresolved_external_evidence", "context/external_evidence")
                 continue
-            # A local receipt cannot be reintroduced as external evidence to bypass freshness.
-            local = self.records.get(key[1], {})
-            if reference["issuer_schema"]["id"] == NATIVE_ISSUER["id"] or local.get("project_id") == key[0]:
+            if not self.external_binding_allowed(reference):
                 self.flag("invalid_external_evidence", "context/external_evidence")
                 continue
             artifact = reference.get("artifact")
@@ -150,6 +161,32 @@ class CurrentValidation:
                                                    for field in ("issuer_schema", "access", "provenance"))):
                 self.flag("ambiguous_external_evidence", "context/external_evidence")
             bindings[output] = reference
+
+    def external_binding_allowed(self, reference):
+        project, digest = evidence_key(reference)
+        # The current namespace cannot certify itself through an external alias.
+        if project == self.context["project_id"]:
+            return False
+        issuer = reference["issuer_schema"]
+        supplied = self.records.get(digest)
+        if issuer["id"] != NATIVE_ISSUER["id"]:
+            return supplied is None or (supplied["kind"] != "evidence_receipt"
+                                        and supplied.get("project_id") != project)
+
+        if issuer != NATIVE_ISSUER:
+            return False
+        if supplied is None:
+            return True
+        if supplied["kind"] != "evidence_receipt" or supplied["project_id"] != project:
+            return False
+        if "artifact" in reference and reference["artifact"] not in supplied["outputs"]:
+            return False
+        direct = receipt_references(supplied)
+        declared = {evidence_key(item["evidence"]) for item in reference["provenance"]}
+        required = {evidence_key(item) for item in direct} | {
+            evidence_key(parent["evidence"]) for item in direct for parent in item["provenance"]
+        }
+        return all(item["availability"] == "available" for item in direct) and required <= declared
 
     def contract(self, contract):
         context = self.context
@@ -173,7 +210,7 @@ class CurrentValidation:
                 if required < RIGOUR.index(prior["rigour"]["required"]):
                     self.flag("rigour_downgrade", where)
                 fields = ("invariants", "human_gate", "grant", "rigour", "owner", "reviewer", "scope",
-                          "non_goals", "dependencies", "source", "inputs")
+                          "non_goals", "dependencies", "source", "inputs", "objective", "learning_mode")
                 protected_change = (criteria_by_id(prior) != criteria_by_id(contract)
                                     or any(prior.get(field) != contract.get(field) for field in fields))
                 if protected_change or approval:
@@ -188,6 +225,8 @@ class CurrentValidation:
         for criterion in contract["criteria"]:
             for check in criterion["checks"]:
                 self.checks[check["id"]] = criterion, check
+                if check["evidence_type"] not in CHECK_EVIDENCE_TYPES[check["purpose"]]:
+                    self.flag("incompatible_check_evidence", f"checks/{check['id']}")
                 if criterion["gate"] == "hard":
                     purposes.add(check["purpose"])
         if required == 0:
@@ -233,6 +272,11 @@ class CurrentValidation:
         if any(record[field] != context[field] for record in (receipt, attempt) for field in ("source", "inputs")):
             self.flag("receipt_stale_inputs", where)
             return
+        producer = receipt["producer"]
+        evidence_type = receipt["evidence_type"]
+        if evidence_type == "human_attestation" and producer["type"] != "human":
+            self.flag("human_attestation_requires_human", where)
+            return
         if receipt["outcome"] == "not_run":
             if criterion["gate"] == "hard":
                 self.flag("required_check_not_passed", where)
@@ -244,17 +288,14 @@ class CurrentValidation:
         if outputs != {item["id"]: item for item in expected["outputs"]}:
             self.flag("receipt_wrong_artifacts", where)
             return
-        producer = receipt["producer"]
         if check["purpose"] in REVIEW_PURPOSES and (
             producer != contract.get("reviewer") or producer["id"] == context["owner"]["id"]
-            or producer["type"] == "tool" or receipt["evidence_type"] != "review"
+            or producer["type"] == "tool" or evidence_type != "review"
         ):
             self.flag("review_not_independent", where)
             return
-        if check["purpose"] == "human_understanding" and (
-            producer["type"] != "human" or receipt["evidence_type"] != "human_attestation"
-        ):
-            self.flag("human_assessment_required", where)
+        if evidence_type == "review" and producer["type"] == "tool":
+            self.flag("review_requires_reviewer", where)
             return
         if receipt["outcome"] == "succeeded":
             self.valid_receipts[digest] = receipt
@@ -265,7 +306,7 @@ class CurrentValidation:
         project, digest = key
         receipt = self.valid_receipts.get(digest)
         if receipt and receipt["project_id"] == project:
-            references = receipt.get("references", []) + receipt.get("reviews", [])
+            references = receipt_references(receipt)
             return [evidence_key(ref) for ref in references] + [
                 evidence_key(item["evidence"]) for ref in references for item in ref["provenance"]
             ]
@@ -275,12 +316,11 @@ class CurrentValidation:
             return [evidence_key(item["evidence"]) for item in known["provenance"]]
         return None
 
-    def provenance_keys(self, reference):
-        root = evidence_key(reference)
+    def provenance_keys(self, root, provenance=()):
         parents = self.lineage(root)
         if parents is None:
             return None
-        parents.extend(evidence_key(item["evidence"]) for item in reference["provenance"])
+        parents.extend(evidence_key(item["evidence"]) for item in provenance)
         visiting, resolved = {root}, set()
         pending = [(root, iter(parents))]
         while pending:
@@ -300,9 +340,9 @@ class CurrentValidation:
                 pending.append((parent, iter(parents)))
         return resolved
 
-    def supports(self, reference):
+    def supporting_keys(self, reference):
         if reference["availability"] != "available":
-            return False
+            return None
         key = evidence_key(reference)
         project, digest = key
         receipt = self.valid_receipts.get(digest)
@@ -315,7 +355,14 @@ class CurrentValidation:
             trusted = options.get(artifact["id"] if artifact else None)
             valid = bool(trusted and all(reference.get(field) == trusted.get(field)
                                          for field in ("issuer_schema", "artifact", "access", "provenance")))
-        return valid and self.provenance_keys(reference) is not None
+        return self.provenance_keys(key, reference["provenance"]) if valid else None
+
+    def include_support(self, keys):
+        self.support.update(keys)
+        for project, digest in keys:
+            receipt = self.valid_receipts.get(digest)
+            if receipt and receipt["project_id"] == project:
+                self.support.add((project, receipt["attempt_sha256"]))
 
     def evidence(self, contract):
         expected_checks = self.context["checks"]
@@ -328,19 +375,25 @@ class CurrentValidation:
             elif criterion["gate"] == "hard":
                 self.flag("missing_required_check", f"checks/{check_id}")
 
-        self.prune_unresolved_receipts()
+        self.prune_unresolved_observations()
         for digest, receipt in self.valid_receipts.items():
             if self.checks[receipt["check_id"]][0]["gate"] == "hard":
-                self.support.update((receipt["project_id"], item) for item in (digest, receipt["attempt_sha256"]))
-            for reference in receipt.get("references", []) + receipt.get("reviews", []):
-                self.support.update(self.provenance_keys(reference))
+                self.include_support(self.provenance_keys((receipt["project_id"], digest)))
 
-    def prune_unresolved_receipts(self):
+    def prune_unresolved_observations(self):
         while True:
             invalid = set()
+            foreign = set()
+            for key in self.external:
+                supplied = self.records.get(key[1])
+                if supplied and supplied["kind"] == "evidence_receipt" and any(
+                    self.supporting_keys(ref) is None for ref in receipt_references(supplied)
+                ):
+                    self.flag("invalid_external_provenance", "context/external_evidence")
+                    foreign.add(key)
             for digest, receipt in self.valid_receipts.items():
                 where = f"checks/{receipt['check_id']}"
-                if any(not self.supports(ref) for ref in receipt.get("references", []) + receipt.get("reviews", [])):
+                if any(not self.supporting_keys(ref) for ref in receipt_references(receipt)):
                     self.flag("unresolved_evidence_reference", where)
                     invalid.add(digest)
                 for reference in receipt.get("reviews", []):
@@ -349,10 +402,12 @@ class CurrentValidation:
                             or reference["issuer_schema"] != NATIVE_ISSUER):
                         self.flag("invalid_review_reference", where)
                         invalid.add(digest)
-            if not invalid:
+            if not invalid and not foreign:
                 return
             for digest in invalid:
                 del self.valid_receipts[digest]
+            for key in foreign:
+                del self.external[key]
 
     def assessment(self):
         context = self.context
@@ -372,12 +427,11 @@ class CurrentValidation:
                     self.flag("required_dimension_not_passed", where)
                 continue
             for reference in result["evidence"]:
-                if not self.supports(reference) or not self.admissible(reference, dim):
+                keys = self.supporting_keys(reference)
+                if keys is None or not self.admissible(reference, dim):
                     self.flag("inadmissible_quality_support", where)
                 else:
-                    evidence_digest = reference["evidence_sha256"]
-                    self.support.update(self.provenance_keys(reference))
-                    self.support.add((context["project_id"], self.valid_receipts[evidence_digest]["attempt_sha256"]))
+                    self.include_support(keys)
 
     def admissible(self, reference, dimension):
         receipt = self.valid_receipts.get(reference["evidence_sha256"])
@@ -419,7 +473,7 @@ class CurrentValidation:
             self.flag("handoff_authorization_required", where)
         refs = handoff["changed_artifacts"] + handoff["evidence"] + [
             item["provenance"] for item in handoff["decisions"]]
-        if any(not self.supports(reference) for reference in refs):
+        if any(not self.supporting_keys(reference) for reference in refs):
             self.flag("handoff_unresolved_evidence", where)
         if (handoff["blockers"] or handoff["human_gates"] or any(
             ref not in context["accepted_dependencies"] for ref in handoff["prerequisites"]
