@@ -124,8 +124,10 @@ def native_rpc(project, home, binary, denied_read, *, skills, bodies, context, u
     protected = Path.home().resolve()
     require(denied_read.is_relative_to(protected) and denied_read.is_file(),
             "Use a known public file inside the real home for the denied-read control.")
-    require(not project.is_relative_to(protected) and not home.is_relative_to(protected),
-            "Use disposable project and home outside the real home.")
+    temporary = Path(tempfile.gettempdir()).resolve()
+    require(all(path != temporary and path.is_relative_to(temporary) and not path.is_relative_to(protected)
+                for path in (project, home)),
+            "Use disposable project and home under the system temporary directory.")
     require((platform.system(), platform.machine()) == ("Darwin", "arm64"), "Native verification requires macOS ARM64.")
     with tempfile.TemporaryDirectory(prefix="andes-installed-probe-") as directory, (
         capture_provider() if turns else nullcontext((None, None))
@@ -173,7 +175,7 @@ def native_rpc(project, home, binary, denied_read, *, skills, bodies, context, u
             try:
                 initialized = rpc("initialize", {"clientInfo": {"name": "andes_installed_release", "version": "0.1.0"}})
                 user_agent = initialized.get("userAgent", "")
-                require("/0.172.0" in user_agent, "Native app-server version differs from the supported runtime.")
+                require(user_agent.split(" ", 1)[0].rsplit("/", 1)[-1] == "0.172.0", "Native app-server version differs from the supported runtime.")
                 rpc("initialized", {}, notification=True)
                 listed = rpc("skills/list", {"cwds": [str(project)], "forceReload": True})
                 groups = listed.get("data", [])

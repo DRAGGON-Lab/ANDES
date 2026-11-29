@@ -178,12 +178,22 @@ def exercise(root, binary, denied_read, source_commit, tooling_revision):
         return result
 
     preflight = [sys.executable, "-B", str(ROOT / "scripts/preflight.py")]
-    require(run([*preflight, "doctor", *host])["status"] == "ready", "Doctor failed.")
-    review("install", source)
+    doctor = run([*preflight, "doctor", *host], expected=1)
+    require(doctor["findings"][0]["code"] == "instruction_review_required",
+            "Doctor did not request a pinned instruction review.")
     dry = [*preflight, "install", "--dry-run", str(source[0]), "--release", source[1],
-           "--manifest-sha256", source[2], "--instructions-review", str(review_path), *host]
-    require(run(dry)["status"] == "ready", "Dry-run failed.")
-    events["doctor_and_dry_run"] = "pass"
+           "--manifest-sha256", source[2], *host]
+    dry_review = run(dry, expected=1)
+    require(dry_review["findings"][0]["code"] == "instruction_review_required",
+            "Dry-run did not request a pinned instruction review.")
+    review("install", source)
+    request = json.loads(review_path.read_bytes())
+    require(all(request[key] == val for key, val in dry_review["instructions"].items()),
+            "Read-only and managed plans disagree on review binding.")
+    require(run([*dry, "--instructions-review", str(review_path)])["status"] == "ready",
+            "Reviewed dry-run failed.")
+    events["doctor"] = "instruction_review_required"
+    events["reviewed_dry_run"] = "pass"
 
     collision = skill(project, "andes-verify")
     require(refuse("unowned_destination", "preview", "install", source, reviewed=True) == "destination_conflict",
@@ -253,7 +263,9 @@ def exercise(root, binary, denied_read, source_commit, tooling_revision):
     events["uninstall"] = native_rpc(project, home, binary, denied_read, skills={}, bodies={}, context={},
                                      unrelated=unrelated, turns=False)
     require(snapshot(*protected_paths) == protected, "Uninstall changed protected fixture metadata.")
+    mode, gid, digest = original_meta[original]
     return {"candidate": inventory, "test_only_generation": test_generation, "plan_sha256": plans,
+            "original_agents": {"mode": oct(mode), "gid": gid, "sha256": digest},
             "protected_inventory_sha256": package.sha(package.encoded([
                 [path.relative_to(root).as_posix(), *entry] for path, entry in sorted(protected.items())
             ])),
