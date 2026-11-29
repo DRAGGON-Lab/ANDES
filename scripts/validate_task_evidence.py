@@ -261,33 +261,43 @@ class CurrentValidation:
         elif criterion["gate"] == "hard":
             self.flag("required_check_not_passed", where)
 
+    def lineage(self, key):
+        project, digest = key
+        receipt = self.valid_receipts.get(digest)
+        if receipt and receipt["project_id"] == project:
+            references = receipt.get("references", []) + receipt.get("reviews", [])
+            return [evidence_key(ref) for ref in references] + [
+                evidence_key(item["evidence"]) for ref in references for item in ref["provenance"]
+            ]
+        bindings = self.external.get(key)
+        if bindings:
+            known = next(iter(bindings.values()))
+            return [evidence_key(item["evidence"]) for item in known["provenance"]]
+        return None
+
     def provenance_keys(self, reference):
         root = evidence_key(reference)
+        parents = self.lineage(root)
+        if parents is None:
+            return None
+        parents.extend(evidence_key(item["evidence"]) for item in reference["provenance"])
         visiting, resolved = {root}, set()
-        pending = [(root, iter(evidence_key(item["evidence"]) for item in reference["provenance"]))]
+        pending = [(root, iter(parents))]
         while pending:
-            node, parents = pending[-1]
-            parent = next(parents, None)
+            node, ancestors = pending[-1]
+            parent = next(ancestors, None)
             if parent is None:
                 visiting.remove(node)
                 resolved.add(node)
                 pending.pop()
-                continue
-            if parent in visiting:
+            elif parent in visiting:
                 return None
-            if parent in resolved:
-                continue
-            project, digest = parent
-            receipt = self.valid_receipts.get(digest)
-            if receipt and receipt["project_id"] == project:
-                resolved.add(parent)
-                continue
-            bindings = self.external.get(parent)
-            if not bindings:
-                return None
-            visiting.add(parent)
-            known = next(iter(bindings.values()))
-            pending.append((parent, iter(evidence_key(item["evidence"]) for item in known["provenance"])))
+            elif parent not in resolved:
+                parents = self.lineage(parent)
+                if parents is None:
+                    return None
+                visiting.add(parent)
+                pending.append((parent, iter(parents)))
         return resolved
 
     def supports(self, reference):
@@ -366,7 +376,7 @@ class CurrentValidation:
                     self.flag("inadmissible_quality_support", where)
                 else:
                     evidence_digest = reference["evidence_sha256"]
-                    self.support.add(evidence_key(reference))
+                    self.support.update(self.provenance_keys(reference))
                     self.support.add((context["project_id"], self.valid_receipts[evidence_digest]["attempt_sha256"]))
 
     def admissible(self, reference, dimension):

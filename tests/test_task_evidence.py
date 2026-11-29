@@ -319,6 +319,24 @@ class TaskEvidenceTests(unittest.TestCase):
         }}]
         self.expect("unresolved_evidence_reference", bundle)
 
+    def test_mixed_native_and_external_provenance_cycle_is_rejected(self):
+        context, contract, attempt, receipts, assessment = bundle = make_bundle()
+        issuer = {"id": "neruda.figure-receipt", "version": "1"}
+        first = reference(sample("external a"), project=NERUDA, issuer=issuer)
+        second = reference(sample("external b"), project=NERUDA, issuer=issuer)
+        first["provenance"] = [{"relation": "uses", "evidence": {
+            "project_id": NERUDA, "evidence_sha256": second["evidence_sha256"],
+        }}]
+        previous = digest(receipts["smoke"])
+        receipts["smoke"]["references"] = [first]
+        rebind(context, receipts, assessment, "smoke", previous)
+        context["external_evidence"] = [first, second]
+        self.assertTrue(self.evaluate(bundle)[0])
+        second["provenance"] = [{"relation": "uses", "evidence": {
+            "project_id": PROJECT, "evidence_sha256": digest(receipts["smoke"]),
+        }}]
+        self.expect("unresolved_evidence_reference", bundle)
+
     def test_exploration_cannot_pass_and_non_applicable_is_explicit(self):
         bundle = make_bundle(project_contract("L0"))
         bundle[0]["minimum_rigour"] = "L0"
