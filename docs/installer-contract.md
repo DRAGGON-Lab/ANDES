@@ -48,6 +48,8 @@ The installer checks descriptor sizes and bounds the bytes read, including when 
 
 The native target remains a local macOS ARM64 worktree with Codex CLI 0.172.0. Linux fixtures exercise filesystem behavior with simulated host compatibility. The protocol covers process interruption and assumes a quiescent project. Concurrent external editors and machine power loss remain outside its recovery contract.
 
+The [core candidate quickstart](core-release-candidate.md) uses this contract with the pinned canonical artifact. Its smoke probe checks the production receipt and installed files before observing native discovery.
+
 ## Reproduce a fresh install
 
 Run from the ANDES checkout after `uv sync --locked` on the supported macOS host. Use a disposable project and home.
