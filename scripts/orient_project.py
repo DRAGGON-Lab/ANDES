@@ -125,8 +125,9 @@ def discover(project, scope, report):
             try:
                 kind = project.target(locator)
             except (OSError, ValueError) as error:
-                if conventional(name) or folded_directory(name):
-                    report(path_error(error, "unreadable_source"), path=locator)
+                code = path_error(error, "unreadable_source")
+                if conventional(name) or folded_directory(name) or code == "nested_repository":
+                    report(code, path=locator)
                 continue
             if kind == "directory" and (recursive or folded_directory(name)):
                 if len(parts) == MAX_DEPTH:
@@ -136,6 +137,8 @@ def discover(project, scope, report):
             elif kind == "file" and (conventional(name) if recursive or not parts else component_file(name)):
                 owner = path if not recursive else scope_for_doc(parts, scope)
                 known[locator] = owner
+            elif kind == "file":
+                project.entries.pop(locator, None)
 
     visit([], recursive=False)
     for depth in range(1, len(scope) + 1):
@@ -169,19 +172,15 @@ def explicit_scope(path, scope):
 
 def read_sources(project, locations, records, explicit, bindings, report):
     sources, captured, texts, parsed, origins = [], {}, {}, {}, {}
-    consumed = 0
     for position, path in enumerate(sorted(locations, key=lambda name: (name not in explicit, name))):
         if len(sources) >= MAX_SOURCES:
             report("source_count_limit", count=len(locations) - position)
             break
-        remaining = MAX_TOTAL_BYTES - consumed
-        if not remaining:
+        if project.bytes_read >= MAX_TOTAL_BYTES:
             report("total_byte_limit", count=len(locations) - position)
             break
         try:
-            raw, identity = project.read(path, min(remaining, MAX_SOURCE_BYTES),
-                                         "total_byte_limit" if remaining < MAX_SOURCE_BYTES else "source_size_limit")
-            consumed += len(raw)
+            raw, identity = project.read(path)
             text = raw.decode("utf-8")
             if "\0" in text:
                 raise Refusal("unsupported_source")
@@ -290,7 +289,7 @@ def build_index(args, root, fd):
         "index_sha256": digest(canonical(stable)),
         "observations": {
             "git": git, "project": stamp(root_info), "directories": project.directories,
-            "sources": {path: identity for path, (_, identity) in captured.items()},
+            "entries": project.entries, "sources": {path: identity for path, (_, identity) in captured.items()},
             **({"caller_snapshot_sha256": args.snapshot_sha256} if args.snapshot_sha256 else {}),
         },
     }
@@ -318,6 +317,8 @@ def verify_index(packet):
             raise Refusal("invalid_index")
     for path in observed["directories"]:
         relative(path, scope=True)
+    for path in observed["entries"]:
+        relative(path)
 
 
 def check_freshness(root, fd, packet, report):
@@ -328,12 +329,10 @@ def check_freshness(root, fd, packet, report):
         report("project_replaced", path=".")
         return {}
     captured = {}
-    fresh_bytes = MAX_TOTAL_BYTES
     for item in indexed["sources"]:
         path = item["path"]
         try:
-            raw, current = project.read(path, min(fresh_bytes, MAX_SOURCE_BYTES))
-            fresh_bytes -= len(raw)
+            raw, current = project.read(path)
         except FileNotFoundError:
             report("source_removed", references=[reference(item)])
         except (OSError, ValueError):
@@ -355,6 +354,15 @@ def check_freshness(root, fd, packet, report):
             current = None
         if current != before:
             report("directory_changed", path=path)
+    for path, before in observations["entries"].items():
+        if path in observations["sources"]:
+            continue
+        try:
+            project.target(path)
+        except (OSError, ValueError):
+            pass
+        if project.entries.get(path) != before:
+            report("target_changed", path=path)
     if not report.items and git_observation(fd, root, captured) != observations["git"]:
         report("git_observation_changed", path=".")
     return captured

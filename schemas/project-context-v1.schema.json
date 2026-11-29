@@ -227,10 +227,20 @@
     "observations": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["project", "git", "directories", "sources"],
+      "required": ["project", "git", "directories", "entries", "sources"],
       "properties": {
         "project": {"$ref": "#/$defs/identity"}, "git": {"$ref": "#/$defs/git"},
         "directories": {"type": "object", "maxProperties": 4096, "additionalProperties": {"$ref": "#/$defs/identity"}},
+        "entries": {
+          "type": "object", "maxProperties": 4096,
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["identity", "kind"],
+            "properties": {
+              "identity": {"$ref": "#/$defs/identity"},
+              "kind": {"enum": ["file", "directory", "unsafe_entry", "nested_repository"]}
+            }
+          }
+        },
         "sources": {"type": "object", "maxProperties": 128, "additionalProperties": {"$ref": "#/$defs/identity"}},
         "caller_snapshot_sha256": {"$ref": "#/$defs/digest"}
       }

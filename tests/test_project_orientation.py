@@ -276,13 +276,51 @@ class OrientationTest(unittest.TestCase):
         self.write(paths[2], "Different bytes")
         self.assertNotIn("review_candidate_installer_status", self.codes(self.command()))
 
-    def test_standalone_records_match_independent_context(self):
+    def test_static_build_and_deployment_targets_do_not_imply_test_commands(self):
+        self.write("Makefile", "clean:\n")
+        self.write("package.json", '{"scripts":{"deploy":"synthetic"}}')
+        baseline = self.command()
+        self.assertIn("missing_test_commands", self.codes(baseline))
+        self.assertFalse(baseline["index"]["test_commands"])
+        self.write("project-orientation.json", '{"test_targets":["clean"]}')
+        bound = self.command()
+        self.assertEqual([item["command"] for item in bound["index"]["test_commands"]], ["make clean"])
+
+    def test_entrypoint_freshness_follows_type_observation(self):
+        self.write("README.md", "# Main\n")
+        self.write("project-orientation.json", '{"entrypoints":{"run":"run.py"}}')
+        target = self.write("run.py", "pass\n")
+        first = self.export()
+        source = next(item for item in first["index"]["sources"] if item["path"] == "README.md")
+        self.assertEqual(self.retrieve("--excerpt", "--source-id", source["id"])["status"], "current")
+        os.link(target, self.base / "unapproved-link")
+        result = self.retrieve("--excerpt", "--source-id", source["id"], code=1)
+        self.assertIn("target_changed", self.codes(result))
+        self.assertFalse(result["results"])
+        self.assertIn("target_observation_unavailable", self.codes(self.command()))
+
+    def test_accepted_decisions_need_disposition_and_report_ambiguity(self):
+        bindings = {}
+        for index in range(3):
+            locator = f"docs/Decisions/choice-{index}.md"
+            path = self.write(locator, f"# Choice {index}\n")
+            bindings[locator] = {"category": "normative", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            if index < 2:
+                bindings[locator]["decision"] = "accepted"
+        control = self.base / "bindings.json"
+        control.write_text(json.dumps(bindings))
+        value = self.export("--bindings", control)
+        refusal = next(item for item in value["index"]["diagnostics"] if item["code"] == "decision_disposition_missing")
+        self.assertEqual(refusal["path"], "docs/Decisions/choice-2.md")
+        ambiguity = next(item for item in value["index"]["diagnostics"] if item["code"] == "ambiguous_precedence")
+        self.assertEqual(len(ambiguity["references"]), 2)
+
+    def lifecycle_fixture(self, current_source):
         fixtures = {}
         for name in ("contract", "attempt", "check", "assessment", "handoff"):
             fixtures[name] = self.write(f"lab/records/l1-{name}.json",
                                         (RECORDS / f"l1-{name}.json").read_bytes())
         context = json.loads((RECORDS / "l1-caller-context.json").read_bytes())
-        current_source = {"kind": "snapshot", "snapshot_sha256": "a" * 64}
         context["source"] = current_source
         for name in ("attempt", "check", "handoff"):
             record = json.loads(fixtures[name].read_bytes())
@@ -301,6 +339,27 @@ class OrientationTest(unittest.TestCase):
         control.write_text(json.dumps(context))
         options = [option for path in fixtures.values()
                    for option in ("--record", path.relative_to(self.project))]
+        return fixtures, context, control, options
+
+    def test_git_record_intake_accepts_a_newer_clean_source(self):
+        self.git("init", "-q")
+        self.write("README.md", "# Lab\n")
+        self.git("add", "README.md")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        _, _, control, options = self.lifecycle_fixture({
+            "kind": "git", "commit": self.git("rev-parse", "HEAD"), "dirty_state": "clean"})
+        opts = ("--project-id", PROJECT_ID, "--context", control, *options)
+        indexed = self.command("index", *opts)
+        self.assertEqual(indexed["index"]["lifecycle"]["source_binding"], "matched")
+        self.assertEqual(indexed["index"]["lifecycle"]["evidence_freshness"], "current")
+        self.assertEqual(indexed["observations"]["git"]["admitted_sources"], "changed")
+        self.write("README.md", "# Changed source\n")
+        refused = self.command("index", *opts)
+        self.assertEqual(refused["index"]["lifecycle"]["source_binding"], "mismatch")
+
+    def test_standalone_records_match_independent_context(self):
+        current_source = {"kind": "snapshot", "snapshot_sha256": "a" * 64}
+        fixtures, context, control, options = self.lifecycle_fixture(current_source)
         opts = ("--project-id", PROJECT_ID, "--snapshot-sha256", "a" * 64, *options)
         untrusted = self.command("index", *opts)
         self.assertEqual(untrusted["index"]["lifecycle"]["contract_binding"], "unbound")
@@ -333,6 +392,39 @@ class OrientationTest(unittest.TestCase):
         self.assertIn("frozen_input_mismatch", self.codes(mismatch))
         self.assertEqual(mismatch["index"]["lifecycle"]["contract_binding"], "bound")
         self.assertNotEqual(mismatch["index"]["lifecycle"]["evidence_freshness"], "current")
+
+
+    def test_historical_native_receipt_cannot_be_relabelled_as_foreign(self):
+        source = {"kind": "snapshot", "snapshot_sha256": "a" * 64}
+        fixtures, context, control, options = self.lifecycle_fixture(source)
+
+        def put(path, record):
+            raw = json.dumps(record).encode()
+            path.write_bytes(raw)
+            return hashlib.sha256(raw).hexdigest()
+
+        receipt = json.loads(fixtures["check"].read_bytes())
+        historic = {**receipt, "source": {"kind": "snapshot", "snapshot_sha256": "b" * 64}}
+        historical_path = self.project / "lab/records/historic.json"
+        historical_digest = put(historical_path, historic)
+        foreign = {
+            "kind": "evidence_reference", "schema_version": "1.0.0", "access": "public",
+            "project_id": "1c374883-91a8-4e86-9b41-5d2e96782b81",
+            "evidence_sha256": historical_digest, "availability": "available",
+            "issuer_schema": {"id": "andes.evidence_receipt", "version": "1.0.0"},
+            "provenance": [],
+        }
+        receipt_digest = put(fixtures["check"], {**receipt, "references": [foreign]})
+        context["external_evidence"] = [foreign]
+        context["checks"]["smoke"]["receipt_sha256"] = receipt_digest
+        control.write_text(json.dumps(context))
+        value = self.command("index", "--context", control, "--project-id", PROJECT_ID,
+                             "--snapshot-sha256", "a" * 64, *options, "--record", "lab/records/historic.json")
+        result = value["index"]["lifecycle"]
+        self.assertEqual(result["contract_binding"], "bound")
+        self.assertEqual(result["evidence_freshness"], "blocked")
+        self.assertIn("invalid_external_evidence", self.codes(result["validation"]))
+        self.assertFalse(result["validation"]["resume_ready"])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from validate_task_evidence import CurrentValidation, structural_errors, task_ke
 from orientation_sources import reference
 
 
-def observe_source(expected, git, snapshot):
+def observe_source(expected, git, snapshot, record_paths):
     if expected["kind"] == "unknown":
         return "unknown"
     if expected["kind"] == "snapshot":
@@ -16,7 +16,11 @@ def observe_source(expected, git, snapshot):
         return "unknown"
     if git["head"] != expected["commit"]:
         return "mismatch"
-    changes = "changed" in (git["staged"], git["admitted_sources"])
+    # Explicit untracked receipt files can be collected after a clean execution.
+    # The Git observation still reports their difference from the staged index.
+    changes = git["staged"] == "changed" or any(
+        item["reason"] != "untracked" or item["path"] not in record_paths
+        for item in git["source_differences"])
     if changes and expected["dirty_state"] == "clean":
         return "mismatch"
     if expected["dirty_state"] == "dirty" or "snapshot_sha256" in expected:
@@ -38,7 +42,6 @@ def summarize(records, origins, context, project_id, snapshot, git, report):
     def emit(code, digest=None, **fields):
         report(code, **({"references": [reference(origins[digest])]} if digest in origins else {}), **fields)
 
-    selected = {}
     contract_eligible = False
     validator = None
     contract = None
@@ -58,7 +61,8 @@ def summarize(records, origins, context, project_id, snapshot, git, report):
             result["contract_binding"] = "mismatch"
             emit("accepted_contract_mismatch", contract_sha)
             contract = None
-        result["source_binding"] = observe_source(context["source"], git, snapshot)
+        result["source_binding"] = observe_source(
+            context["source"], git, snapshot, {source["path"] for source in origins.values()})
         if result["source_binding"] != "matched":
             emit("current_source_" + result["source_binding"], contract_sha)
     can_validate = bool(contract and result["source_binding"] == "matched"
@@ -70,30 +74,20 @@ def summarize(records, origins, context, project_id, snapshot, git, report):
     if context:
         for digest, record in records.items():
             kind = record["kind"]
-            if record.get("project_id") != context["project_id"]:
-                if kind == "evidence_receipt" or kind == "evidence_reference":
-                    selected[digest] = record
-                elif kind != "task_contract":
-                    stale.add(digest)
-                continue
             if kind in {"attempt", "evidence_receipt", "quality_assessment", "handoff"} and (
                 task_key(record) != task_key(context) or record["contract_sha256"] != contract_sha
                 or any(field in record and record[field] != context[field] for field in ("source", "inputs"))
             ):
                 stale.add(digest)
-            else:
-                selected[digest] = record
 
     if can_validate:
-        # Preserve any historic attempt that a current attempt explicitly resumes.
-        for item in tuple(selected.values()):
-            if item["kind"] == "attempt" and item.get("resumes") in records:
-                selected[item["resumes"]] = records[item["resumes"]]
-        validator = CurrentValidation(context, selected)
+        current_handoffs = {digest for digest, item in records.items()
+                            if item["kind"] == "handoff" and digest not in stale}
+        # Pass the complete record set for identity and ancestry checks. The
+        # current-view filter applies only to candidates for resuming work.
+        validator = CurrentValidation(context, records, handoff_digests=current_handoffs)
         review_ready, human_accepted, resume_ready = validator.validate()
-        contract_eligible = not any(item["location"] in {"contract", "records"} or
-                                    item["location"].startswith("context/")
-                                    for item in validator.errors)
+        contract_eligible = validator.contract_ready
         result["validation"] = {
             "review_ready": review_ready, "human_accepted": human_accepted, "resume_ready": resume_ready,
             "diagnostics": sorted(validator.errors, key=lambda error: (error["location"], error["code"])),
@@ -117,8 +111,9 @@ def summarize(records, origins, context, project_id, snapshot, git, report):
         ref = reference(origins[digest])
         kind = record["kind"]
         status = "unverified"
-        if same_project and (digest in stale or kind == "task_contract" and digest != contract_sha
-                             and task_key(record) == task_key(context)):
+        if (same_project and record.get("project_id") == project_id and
+                (digest in stale or kind == "task_contract" and digest != contract_sha
+                 and task_key(record) == task_key(context))):
             status = "historical"
             emit("stale_" + kind, digest)
         elif kind == "task_contract" and digest == contract_sha and contract:

@@ -125,7 +125,7 @@ def physical_directory(path, forbidden=()):
         yield directory
 
 
-def read_regular(parent, name, ceiling, limit_code):
+def read_regular(parent, name, ceiling, limit_code, charge=None):
     before = stat_at(parent, name)
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
             or before.st_dev != os.fstat(parent).st_dev):
@@ -136,12 +136,12 @@ def read_regular(parent, name, ceiling, limit_code):
         opened = os.fstat(stream.fileno())
         if stamp(opened) != stamp(before):
             raise Refusal("entry_changed")
-        raw = stream.read(ceiling + 1)
+        raw = stream.read(opened.st_size)
+        if charge is not None:
+            charge(len(raw))
         if (stamp(os.fstat(stream.fileno())) != stamp(opened)
                 or stamp(stat_at(parent, name)) != stamp(opened) or len(raw) != opened.st_size):
             raise Refusal("entry_changed")
-        if len(raw) > ceiling:
-            raise Refusal(limit_code)
     return raw, stamp(opened)
 
 
@@ -183,6 +183,8 @@ class Project:
         self.remaining = MAX_ENTRIES
         self.listings = {}
         self.directories = {}
+        self.entries = {}
+        self.bytes_read = 0
 
     def names(self, fd, path):
         current = stamp(os.fstat(fd))
@@ -213,11 +215,20 @@ class Project:
                     raise Refusal("nested_repository")
             yield fd
 
-    def read(self, path, ceiling=MAX_SOURCE_BYTES, limit_code="source_size_limit"):
+    def read(self, path):
+        remaining = MAX_TOTAL_BYTES - self.bytes_read
+        if remaining <= 0:
+            raise Refusal("total_byte_limit")
+        if path not in self.entries:
+            self.target(path)
         parts = relative(path)
+        code = "total_byte_limit" if remaining < MAX_SOURCE_BYTES else "source_size_limit"
         with self.directory(parts[:-1]) as fd:
             require_exact(self.names(fd, "/".join(parts[:-1]) or "."), parts[-1])
-            return read_regular(fd, parts[-1], ceiling, limit_code)
+            return read_regular(fd, parts[-1], min(remaining, MAX_SOURCE_BYTES), code, self.charge_bytes)
+
+    def charge_bytes(self, length):
+        self.bytes_read += length
 
     def directory_stamp(self, path):
         with self.directory(relative(path, scope=True)) as fd:
@@ -229,11 +240,16 @@ class Project:
         with self.directory(parts[:-1]) as fd:
             require_exact(self.names(fd, "/".join(parts[:-1]) or "."), parts[-1])
             info = stat_at(fd, parts[-1])
+            entry = {"identity": stamp(info), "kind": "unsafe_entry"}
+            self.entries[path] = entry
             if stat.S_ISDIR(info.st_mode):
                 with descend(fd, parts[-1]) as child:
                     if nested_repo(child):
+                        entry["kind"] = "nested_repository"
                         raise Refusal("nested_repository")
-                return "directory"
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                return "file"
-            raise Refusal("unsafe_entry")
+                entry["kind"] = "directory"
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == os.fstat(fd).st_dev:
+                entry["kind"] = "file"
+            else:
+                raise Refusal("unsafe_entry")
+            return entry["kind"]

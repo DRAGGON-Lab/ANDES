@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 import re
 import tomllib
 
-from orientation_paths import Refusal, relative
+from orientation_paths import Refusal, fold, relative
 from resolve_release import parse_json
 
 INSTRUCTIONS = {"AGENTS.md", "AGENT.md", "CONSTITUTION.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS"}
@@ -23,6 +23,7 @@ DOC_COMMAND = re.compile(
     r"(?:\.venv/bin/)?python(?:3)? (?:-B )?-m (?:unittest|pytest)(?: |$)|"
     r"uv run (?:pytest|python -m unittest)(?: |$)|"
     r"(?:make (?:test|check)|npm test|cargo test|go test|ctest)(?: |$)")
+TEST_TARGET = re.compile(r"(?:^|[:._-])(?:tests?|check|verify|smoke|lint|pytest|unittest|ci)(?:$|[:._-])", re.I)
 PROSE_VERSION = re.compile(r"^Version: ([A-Za-z0-9.\-+]{1,80})\s*$", re.I)
 MAX_SECTIONS = 128
 MAX_FACTS = 128
@@ -85,7 +86,7 @@ def inferred_category(path):
 
 def decision_path(path):
     file = PurePosixPath(path)
-    return bool(ADR.fullmatch(file.name) or set(file.parts[:-1]) & {"adr", "adrs", "decisions"})
+    return bool(ADR.fullmatch(file.name) or {fold(part) for part in file.parts[:-1]} & {"adr", "adrs", "decisions"})
 
 
 def classify(path, sha, binding, record_kind, report):
@@ -206,17 +207,28 @@ def static_context(project, sources, texts, report):
     targets = set()
     omitted_commands = False
 
-    def command(scope, text, ref, target=None):
+    for source in sources:
+        path = source["path"]
+        if PurePosixPath(path).name == "project-orientation.json":
+            try:
+                specifications[source["scope"]].append((spec_facts(texts[path]), source))
+            except ValueError:
+                report("invalid_static_metadata", path=path)
+    declared_tests = {(scope, target) for scope, group in specifications.items()
+                      for spec, _ in group for target in spec.get("test_targets", [])}
+
+    def command(scope, text, ref, target=None, *, test_command=False):
         nonlocal omitted_commands
+        if target:
+            targets.add((scope, target))
+            if not (test_command or TEST_TARGET.search(target) or (scope, target) in declared_tests):
+                return
         if len(commands) < MAX_FACTS:
             commands.append({"scope": scope, "command": text, "reference": ref,
                              **({"target": target} if target else {})})
         elif not omitted_commands:
             report("test_command_limit", references=[ref])
             omitted_commands = True
-        if target:
-            targets.add((scope, target))
-
     def verify_path(scope, locators, expected, ref, code):
         incomplete = False
         for path in locators:
@@ -250,9 +262,7 @@ def static_context(project, sources, texts, report):
                 command(scope, value, reference(source, line))
             continue
         try:
-            if name == "project-orientation.json":
-                specifications[scope].append((spec_facts(text), source))
-            elif name == "package.json":
+            if name == "package.json":
                 data = parse_json(text.encode(), "package metadata")
                 if not isinstance(data, dict):
                     raise ValueError("invalid package metadata")
@@ -294,7 +304,7 @@ def static_context(project, sources, texts, report):
                     "Cargo.toml": ("cargo test", "cargo"), "go.mod": ("go test ./...", "go"),
                     "CMakeLists.txt": ("ctest", "ctest"),
                 }[name]
-                command(scope, cmd, reference(source, 1), target)
+                command(scope, cmd, reference(source, 1), target, test_command=True)
         except (ValueError, RecursionError):
             report("invalid_static_metadata", path=path)
 
@@ -340,7 +350,7 @@ def static_context(project, sources, texts, report):
 def authority_diagnostics(sources, report):
     groups = defaultdict(list)
     for source in sources:
-        if source["authority"]["status"] == "trusted" and "decision" not in source["authority"]:
+        if source["authority"]["status"] == "trusted":
             groups[(source["scope"], source["category"])].append(source)
     for (_, category), candidates in groups.items():
         if category in {"normative", "specification"} and len(candidates) > 1:

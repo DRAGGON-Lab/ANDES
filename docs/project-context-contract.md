@@ -36,8 +36,9 @@ Source discovery follows directory entries only under conventional documentation
 trees and along the selected component path. Markdown titles supply line ranges.
 Text outside Markdown has a whole-file range. Discovered shell examples include
 a small set of recognized test invocations in fenced shell blocks. Static test
-commands also come from recognized metadata such as Make targets, package
-scripts, and pytest settings. These commands are candidates for inspection.
+commands also come from declared or test-like Make targets and package
+scripts, and from recognized tool configuration such as pytest settings.
+These commands are candidates for inspection.
 
 Retrieval filters by repeated `--source-id`, repeated `--category`, and
 `--scope`. The scope filter uses the captured index's coverage. Query terms
@@ -63,9 +64,10 @@ the optional caller-supplied scientific snapshot digest. Equivalent clones
 can reproduce the stable index with the same options, sources and control
 inputs. Use an explicit lowercase UUIDv4 with `--project-id` when available.
 
-The `observations` envelope holds file and directory identities and the Git
-observation. Retrieval compares admitted bytes and identities, directory
-membership metadata, and the bounded Git observation. Changed, removed and
+The `observations` envelope holds source, directory and metadata-only entry identities together
+with the Git observation. Retrieval compares admitted bytes and identities,
+entrypoint and test-target observations, directory membership metadata, and
+the bounded Git observation. Changed, removed and
 same-byte replaced sources stale the index. Directory changes can stale an
 index conservatively. Exported packets are local observation records. Resume
 or transfer to a different checkout calls for re-indexing and caller trust.
@@ -122,8 +124,11 @@ inputs.
 
 Lifecycle output separates exact contract and project binding, current source
 binding, protected input equality, evidence freshness and handoff freshness.
-The existing semantic validator evaluates selected current observations.
-Later implementation revisions can match current evidence while the contract
+The existing semantic validator evaluates current observations and checks
+the identity and ancestry of all supplied records. Explicitly supplied,
+untracked lifecycle records remain visible in Git observations and can
+describe an otherwise clean source checkout. Later implementation revisions
+can match current evidence while the contract
 retains its initial revision and protected inputs. Historical, failed, partial
 and omitted records retain their status and reference. Recorded grants and
 prerequisites describe what was supplied. Every proposed action is a

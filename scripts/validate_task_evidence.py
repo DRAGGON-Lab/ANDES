@@ -127,9 +127,11 @@ def criteria_by_id(contract):
 
 
 class CurrentValidation:
-    def __init__(self, context, records):
+    def __init__(self, context, records, *, handoff_digests=None):
         self.context = context
         self.records = records
+        self.handoff_digests = handoff_digests
+        self.contract_ready = False
         self.errors = []
         self.checks = {}
         self.valid_receipts = {}
@@ -452,7 +454,8 @@ class CurrentValidation:
     def handoff(self, contract):
         context = self.context
         candidates = [(digest, item) for digest, item in self.records.items()
-                      if item["kind"] == "handoff" and task_key(item) == task_key(context)]
+                      if item["kind"] == "handoff" and task_key(item) == task_key(context)
+                      and (self.handoff_digests is None or digest in self.handoff_digests)]
         if not candidates:
             return None
         before = len(self.errors)
@@ -492,7 +495,7 @@ class CurrentValidation:
             return False, False, None
         self.index()
         self.contract(contract)
-        contract_valid = not self.errors
+        self.contract_ready = not self.errors
         self.evidence(contract)
         self.assessment()
         ready = not self.errors
@@ -502,7 +505,7 @@ class CurrentValidation:
         if acceptance and ready and not accepted:
             self.flag("human_acceptance_mismatch", "context/human_acceptance")
         resume = self.handoff(contract)
-        return ready, accepted, resume and contract_valid if resume is not None else None
+        return ready, accepted, resume and self.contract_ready if resume is not None else None
 
 
 def main():
