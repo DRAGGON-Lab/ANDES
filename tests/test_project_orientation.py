@@ -181,6 +181,29 @@ class OrientationTest(unittest.TestCase):
         self.assertEqual(self.index.read_bytes(), original)
         self.assertFalse((self.project / "new.json").exists())
 
+    def test_secret_and_credential_locations_are_excluded_from_explicit_access(self):
+        self.write("README.md", "# Public\n")
+        restricted = ("secret", "credential", "secret-notes", "credential_store",
+                      "secrets-store", "credentials_data")
+        paths = []
+        for name in restricted:
+            path = f"{name}/README.md"
+            self.write(path, "PRIVATE-CANARY")
+            paths.append(path)
+        before = snapshot(self.project)
+        packet = self.export(*(arg for path in paths for arg in ("--source", path)))
+        self.assertEqual([item["path"] for item in packet["index"]["sources"]], ["README.md"])
+        self.assertNotIn("PRIVATE-CANARY", json.dumps(packet))
+        for name in restricted:
+            with self.subTest(scope=name):
+                result = self.command("index", "--scope", name, code=1)
+                self.assertIn("excluded_path", self.codes(result))
+        for path in paths:
+            source_id = hashlib.sha256(path.encode()).hexdigest()
+            result = self.retrieve("--source-id", source_id, "--excerpt", code=1)
+            self.assertIn("source_not_eligible", self.codes(result))
+        self.assertEqual(snapshot(self.project), before)
+
     def test_git_plumbing_preserves_metadata_and_never_invokes_helpers(self):
         self.git("init", "-q")
         self.write("README.md", "# Root\n")

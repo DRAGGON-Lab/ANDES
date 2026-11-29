@@ -18,8 +18,8 @@ MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_INDEX_BYTES = 16 * 1024 * 1024
 EXCLUDED = {
     "private", "restricted", "controlled", "controlled-data", "controlled_data", "protected",
-    "protected-data", "protected_data", "protected-evaluation", "held-out", "heldout", "secrets",
-    "credentials", "data", "dataset", "datasets", "raw-data", "raw_data", "installer-state",
+    "protected-data", "protected_data", "protected-evaluation", "held-out", "heldout", "secret", "secrets",
+    "credential", "credentials", "data", "dataset", "datasets", "raw-data", "raw_data", "installer-state",
     "installer_state", "skills", "node_modules", "vendor", "venv", "codex_home", "codex-home",
 }
 
@@ -38,7 +38,9 @@ def excluded(name):
     name = fold(name)
     stem = name.split(".", 1)[0]
     return (name.startswith(".") or name in EXCLUDED or stem in EXCLUDED
-            or name.startswith(("private-", "private_", "controlled-", "controlled_", "credentials-"))
+            or name.startswith(("private-", "private_", "controlled-", "controlled_",
+                                "secret-", "secret_", "secrets-", "secrets_",
+                                "credential-", "credential_", "credentials-", "credentials_"))
             or name.endswith((".key", ".pem", ".p12", ".pfx")))
 
 
