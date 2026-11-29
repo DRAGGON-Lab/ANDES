@@ -202,13 +202,14 @@ def documented_commands(text):
             yield number, body
 
 
-def static_context(project, sources, texts, locations, report):
+def static_context(project, sources, texts, locations, incomplete, report):
     commands = []
     implementations = defaultdict(list)
     specifications = defaultdict(list)
     available_declared_tests = set()
-    unavailable_targets = {scope for path, scope in locations.items()
-                           if path not in texts and PurePosixPath(path).name in TARGET_METADATA}
+    unavailable_scopes = incomplete | {scope for path, scope in locations.items()
+                                       if path not in texts and PurePosixPath(path).name in TARGET_METADATA}
+    invalid_declared_tests = set()
     omitted_commands = False
 
     for source in sources:
@@ -271,10 +272,26 @@ def static_context(project, sources, texts, locations, report):
                 if "scripts" in data and not isinstance(data["scripts"], dict):
                     raise ValueError("invalid package scripts")
                 scripts = data.get("scripts", {})
-                available_declared_tests.update((scope, entry) for entry in scripts
-                                                if (scope, entry) in declared_tests)
-                command_names = sorted(entry for entry in scripts if TARGET_NAME.fullmatch(entry)
-                                       and (TEST_TARGET.search(entry) or (scope, entry) in declared_tests))
+                command_names = []
+                invalid = 0
+                for entry, script in sorted(scripts.items()):
+                    key = (scope, entry)
+                    eligible_name = TARGET_NAME.fullmatch(entry)
+                    if not isinstance(script, str) or not script.strip() or "\0" in script:
+                        if key in declared_tests:
+                            invalid_declared_tests.add(key)
+                        if invalid < MAX_FACTS:
+                            report("invalid_package_script", path=path,
+                                   references=[reference(source, declaration_line(text, entry) if eligible_name else 1)],
+                                   **({"target": entry} if eligible_name else {}))
+                        invalid += 1
+                        continue
+                    if key in declared_tests:
+                        available_declared_tests.add(key)
+                    if eligible_name and (TEST_TARGET.search(entry) or key in declared_tests):
+                        command_names.append(entry)
+                if invalid > MAX_FACTS:
+                    report("invalid_package_script_limit", path=path, count=invalid - MAX_FACTS)
                 for entry in command_names[:MAX_FACTS]:
                     command(scope, "npm run " + entry, reference(source, declaration_line(text, entry)), entry)
                 if len(command_names) > MAX_FACTS:
@@ -314,7 +331,7 @@ def static_context(project, sources, texts, locations, report):
                 command(scope, cmd, reference(source, 1), target, test_command=True)
         except (ValueError, RecursionError):
             if name in TARGET_METADATA:
-                unavailable_targets.add(scope)
+                unavailable_scopes.add(scope)
             report("invalid_static_metadata", path=path)
 
     for scope, specs in sorted(specifications.items()):
@@ -329,8 +346,10 @@ def static_context(project, sources, texts, locations, report):
                     declared[f"entrypoint.{name}"].append((target, ref(name) if declaration_line(
                         texts[source["path"]], name) else ref("entrypoints")))
             for target in sorted(set(spec.get("test_targets", []))):
-                if (scope, target) not in available_declared_tests:
-                    code = "target_observation_unavailable" if scope in unavailable_targets else "missing_test_target"
+                key = (scope, target)
+                if key not in available_declared_tests:
+                    incomplete_target = scope in unavailable_scopes or key in invalid_declared_tests
+                    code = "target_observation_unavailable" if incomplete_target else "missing_test_target"
                     report(code, target=target, references=[ref("test_targets")])
             if spec.get("version"):
                 if source["category"] == "specification" and source["authority"]["status"] == "trusted":

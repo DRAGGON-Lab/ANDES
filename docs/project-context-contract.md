@@ -52,7 +52,12 @@ The excerpt begins on line 1 and uses at most 4 KiB of source UTF-8. Its output
 reports truncation. To use a stale index for navigation, inspect its diagnostics
 and re-index before relying on an excerpt. Wrong-root and invalid selections
 exit 1. Stale reference-only retrieval on the same root exits 0 and carries
-`status: stale`.
+`status: stale`. A `current` response confirms that the recorded project and
+Git observations still match within their original coverage. An unknown Git
+observation retains that meaning. Retrieval reports
+`external_controls: not_revalidated` and `execution_authority: not_assessed`.
+Source authority labels and any recorded grants describe the inputs used at
+index time.
 
 ## Identity and observations
 
@@ -65,7 +70,10 @@ can reproduce the stable index with the same options, sources and control
 inputs. Use an explicit lowercase UUIDv4 with `--project-id` when available.
 
 The `observations` envelope holds source, directory and metadata-only entry identities together
-with the Git observation. Retrieval compares admitted bytes and identities,
+with the Git observation. Optional `control_sha256.bindings` and
+`control_sha256.validation_context` entries fingerprint the exact bytes of
+the supplied external JSON. They carry neither the path nor a copy of the
+control document. Retrieval compares admitted bytes and identities,
 entrypoint and test-target observations, directory membership metadata, and
 the bounded Git observation. Changed, removed and
 same-byte replaced sources stale the index. Directory changes can stale an
@@ -106,11 +114,35 @@ The optional `project-orientation.json` specification supports a literal
 `version` string, an `entrypoints` map from names to relative file paths, and a
 `test_targets` list of literal target names. The index checks entry types,
 recognized static target declarations and version equality. Matching rules
-are lexical and bounded. Ambiguous metadata and missing context remain
-visible. `Version: …` lines in prose and the known ANDES installer/rollback
-case produce review candidates. On accepted ANDES main, references identify the
-affected lines of `PRODUCT.md` and `ARCHITECTURE.md` and the exact accepted
-A2.4/A2.5 evidence. Proposed wording lives in `proposed_actions`.
+are lexical and bounded. `missing_test_target` records absence within the
+supported inspection for a scope. `target_observation_unavailable` records
+an unresolved target when a path refusal, discovery limit, or invalid input
+leaves the inspection incomplete. A valid inspected declaration establishes
+presence even when other metadata is unavailable. npm script values must be
+nonblank strings without NUL characters to establish presence or produce
+command candidates.
+
+`Version: …` lines in prose and the known ANDES installer/rollback case
+produce review candidates. The installer case is a source-pinned example
+with exact A2.4/A2.5 evidence and line ranges in `PRODUCT.md` and
+`ARCHITECTURE.md`. Structural conflict findings come from the documented
+lexical comparisons. The prose review examples support human inspection of
+known claims.
+
+## Proposed context additions
+
+`proposed_actions` can include a diagnostic-linked action with
+`status: recommendation`, `diagnostic_code`, `scope`, and `summary`.
+Match the diagnostic by code and its `path`, which is the action scope.
+Each pair appears at most once. These recommendations help locate existing
+materials or propose an addition in the existing layout. The generic
+actions cover README, instructions, specification, verification, UUID,
+task contract, independent task authority, and relevant task evidence.
+Task evidence is relevant when an admitted task, attempt, handoff, or caller
+context identifies it. A prose evidence note remains available as a reference.
+The task binding uses the applicable A3.1 record and independent caller
+context. Existing source-pinned proposals and lifecycle recommendations
+retain their own shapes.
 
 ## A3.1 records and the A3.3 boundary
 
@@ -132,8 +164,9 @@ can match current evidence while the contract
 retains its initial revision and protected inputs. Historical, failed, partial
 and omitted records retain their status and reference. Recorded grants and
 prerequisites describe what was supplied. Every proposed action is a
-recommendation. A3.3 should recheck source and caller context freshness and
-obtain authority through its own task boundary.
+recommendation. Before execution A3.3 must independently revalidate the
+current authority, relevant controls, and protected inputs through its own
+task boundary.
 
 ## Limits
 

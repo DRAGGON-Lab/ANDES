@@ -135,6 +135,19 @@
         "references": {"$ref": "#/$defs/references"}
       }
     },
+    "context_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "diagnostic_code", "scope", "summary"],
+      "properties": {
+        "status": {"const": "recommendation"},
+        "diagnostic_code": {"enum": ["missing_readme", "missing_instructions", "missing_specification",
+          "missing_test_commands", "missing_project_id", "missing_task_contract", "missing_task_authority",
+          "missing_evidence_context"]},
+        "scope": {"$ref": "#/$defs/path"},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
     "validation": {
       "type": "object",
       "additionalProperties": false,
@@ -184,8 +197,9 @@
         "diagnostics": {"type": "array", "maxItems": 512, "items": {"$ref": "#/$defs/diagnostic"}},
         "prerequisites": {"$ref": "#/$defs/prerequisites"},
         "proposed_actions": {
-          "type": "array", "maxItems": 133,
-          "items": {"anyOf": [{"$ref": "#/$defs/lifecycle_action"}, {"$ref": "#/$defs/prose_action"}]}
+          "type": "array", "maxItems": 141,
+          "items": {"anyOf": [{"$ref": "#/$defs/lifecycle_action"}, {"$ref": "#/$defs/prose_action"},
+                              {"$ref": "#/$defs/context_action"}]}
         },
         "lifecycle": {"$ref": "#/$defs/lifecycle"}
       }
@@ -242,6 +256,15 @@
           }
         },
         "sources": {"type": "object", "maxProperties": 128, "additionalProperties": {"$ref": "#/$defs/identity"}},
+        "control_sha256": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "bindings": {"$ref": "#/$defs/digest"},
+            "validation_context": {"$ref": "#/$defs/digest"}
+          }
+        },
         "caller_snapshot_sha256": {"$ref": "#/$defs/digest"}
       }
     }

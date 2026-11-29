@@ -19,11 +19,11 @@ from orientation_paths import (
 )
 from orientation_records import summarize
 from orientation_sources import (
-    CATEGORIES, DOC_DIRS, andes_review, authority_diagnostics, classify, component_file, conventional,
+    CATEGORIES, DOC_DIRS, TARGET_METADATA, andes_review, authority_diagnostics, classify, component_file, conventional,
     is_instruction, reference, sections, static_context, within,
 )
 from resolve_release import parse_json
-from validate_task_evidence import structural_errors
+from validate_task_evidence import structural_errors, task_key
 
 VERSION = "1.0.0"
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas/project-context-v1.schema.json"
@@ -71,21 +71,21 @@ class Diagnostics:
         else:
             self.omitted += 1
 
-    def result(self):
-        result = self.items[:]
-        if self.omitted:
-            result.append({"code": "diagnostic_limit", "count": self.omitted})
+    def result(self, required=()):
+        room = MAX_DIAGNOSTICS - 1 - len(required)
+        result = [*required, *self.items[:room]]
+        omitted = self.omitted + max(0, len(self.items) - room)
+        if omitted:
+            result.append({"code": "diagnostic_limit", "count": omitted})
         return sorted(result, key=canonical)
 
 
 def read_control(path, root_info, limit=MAX_SOURCE_BYTES):
-    return parse_json(external_read(path, root_info, limit), "caller input")
+    raw = external_read(path, root_info, limit)
+    return parse_json(raw, "caller input"), digest(raw)
 
 
-def load_bindings(path, root_info):
-    if path is None:
-        return {}
-    bindings = read_control(path, root_info)
+def validate_bindings(bindings):
     if not isinstance(bindings, dict) or len(bindings) > MAX_SOURCES:
         raise Refusal("invalid_trust_bindings")
     for locator, binding in bindings.items():
@@ -98,19 +98,23 @@ def load_bindings(path, root_info):
             raise Refusal("invalid_trust_bindings")
         if "scope" in binding:
             relative(binding["scope"], scope=True)
-    return bindings
 
 
 def discover(project, scope, report):
     known = {}
+    incomplete = set()
 
     def visit(parts, *, recursive):
         path = "/".join(parts) or "."
+        owner = scope_for_doc(parts, scope) if recursive else path
         try:
             with project.directory(parts) as parent:
                 names = project.names(parent, path)
         except (OSError, ValueError) as error:
-            report(path_error(error, "unreadable_directory"), path=path)
+            code = path_error(error, "unreadable_directory")
+            report(code, path=path)
+            if code not in {"nested_repository", "source_missing"}:
+                incomplete.add(owner)
             return
         for name in names:
             if excluded(name):
@@ -126,16 +130,23 @@ def discover(project, scope, report):
                 kind = project.target(locator)
             except (OSError, ValueError) as error:
                 code = path_error(error, "unreadable_source")
-                if conventional(name) or folded_directory(name) or code == "nested_repository":
+                if conventional(name) or folded_directory(name) or code == "nested_repository" or recursive:
                     report(code, path=locator)
+                if name in TARGET_METADATA or code != "nested_repository" and (
+                    folded_directory(name) or recursive and not conventional(name)
+                ):
+                    incomplete.add(owner)
                 continue
-            if kind == "directory" and (recursive or folded_directory(name)):
+            if kind == "directory" and name in TARGET_METADATA:
+                report("unsupported_target_metadata", path=locator)
+                incomplete.add(owner)
+            elif kind == "directory" and (recursive or folded_directory(name)):
                 if len(parts) == MAX_DEPTH:
                     report("depth_limit", path=locator)
+                    incomplete.add(owner)
                 else:
                     visit([*parts, name], recursive=True)
             elif kind == "file" and (conventional(name) if recursive or not parts else component_file(name)):
-                owner = path if not recursive else scope_for_doc(parts, scope)
                 known[locator] = owner
             elif kind == "file":
                 project.entries.pop(locator, None)
@@ -143,7 +154,7 @@ def discover(project, scope, report):
     visit([], recursive=False)
     for depth in range(1, len(scope) + 1):
         visit(scope[:depth], recursive=False)
-    return known
+    return known, incomplete
 
 
 def folded_directory(name):
@@ -223,13 +234,58 @@ def read_sources(project, locations, records, explicit, bindings, report):
     return sorted(sources, key=lambda item: item["path"]), captured, texts, parsed, origins
 
 
+CONTEXT_RECOMMENDATIONS = {
+    "missing_readme": "Locate an existing project overview or propose one in the existing documentation layout.",
+    "missing_instructions": "Locate existing guidance that applies to this scope or propose guidance for it.",
+    "missing_specification": "Locate the maintained specification for this scope or propose an outline for review.",
+    "missing_test_commands": "Locate existing verification instructions or ask the maintainer for a verified command.",
+    "missing_project_id": "Supply the existing project UUID or obtain one from the project owner.",
+    "missing_task_contract": "Locate the applicable task contract or ask the task owner to provide one.",
+    "missing_task_authority": "Obtain independent caller context that binds the applicable accepted task contract.",
+    "missing_evidence_context": "Locate existing evidence for the task or ask the owner which evidence is needed.",
+}
+
+
+def context_gaps(scope, project_id, sources, instructions, commands, records, origins, context, lifecycle):
+    applicable = {sha: record for sha, record in records.items() if within(scope, origins[sha]["scope"])}
+    contracts = {sha: record for sha, record in applicable.items() if record["kind"] == "task_contract"}
+    task_pins = {(task_key(record), sha) for sha, record in contracts.items()}
+    task_pins.update((task_key(record), record["contract_sha256"]) for record in applicable.values()
+                     if record["kind"] in {"attempt", "handoff"})
+    if context:
+        task_pins = {(task_key(context), context["contract_sha256"])}
+    has_contract = any(not context or task_key(record) == task_key(context) for record in contracts.values())
+    has_evidence = any(record["kind"] in {"evidence_receipt", "quality_assessment"}
+                       and (task_key(record), record["contract_sha256"]) in task_pins
+                       for record in applicable.values())
+    missing = {
+        "missing_readme": not any(Path(item["path"]).name.upper().startswith("README") for item in sources),
+        "missing_instructions": not instructions,
+        "missing_specification": not any(item["category"] == "specification" for item in sources),
+        "missing_test_commands": not commands,
+        "missing_project_id": not project_id,
+        "missing_task_contract": not has_contract,
+        "missing_task_authority": has_contract and lifecycle["contract_binding"] != "bound",
+        "missing_evidence_context": bool(task_pins) and not has_evidence,
+    }
+    diagnostics = [{"code": code, "path": scope} for code, needed in missing.items() if needed]
+    actions = [{"status": "recommendation", "diagnostic_code": item["code"], "scope": scope,
+                "summary": CONTEXT_RECOMMENDATIONS[item["code"]]} for item in diagnostics]
+    return diagnostics, actions
+
+
 def build_index(args, root, fd):
     scope_parts = relative(args.scope, scope=True)
     if len(args.source) + len(args.record) > MAX_SOURCES:
         raise Refusal("explicit_source_limit")
     root_info = os.fstat(fd)
-    bindings = load_bindings(args.bindings, root_info)
-    context = read_control(args.context, root_info) if args.context else None
+    controls, control_sha256 = {}, {}
+    for key, path in (("bindings", args.bindings), ("validation_context", args.context)):
+        if path:
+            controls[key], control_sha256[key] = read_control(path, root_info)
+    bindings = controls.get("bindings", {})
+    validate_bindings(bindings)
+    context = controls.get("validation_context")
     if args.context and (structural_errors(context) or context["kind"] != "validation_context"):
         raise Refusal("invalid_validation_context")
     if args.project_id and not UUID.fullmatch(args.project_id):
@@ -238,13 +294,15 @@ def build_index(args, root, fd):
         raise Refusal("invalid_snapshot_sha256")
     report = Diagnostics()
     project = Project(fd)
-    locations = discover(project, scope_parts, report)
+    locations, incomplete = discover(project, scope_parts, report)
     explicit = set()
     for path in sorted(set(args.source + args.record)):
         try:
             relative(path)
         except Refusal as error:
             report(error.code)
+            if error.code == "depth_limit" and Path(path).name in TARGET_METADATA:
+                incomplete.add(explicit_scope(path, args.scope))
         else:
             locations.setdefault(path, explicit_scope(path, args.scope))
             explicit.add(path)
@@ -255,21 +313,13 @@ def build_index(args, root, fd):
                            or item["category"] == "normative" and "decision" not in item["authority"]),
                           key=lambda item: (item["scope"].count("/") + (item["scope"] != "."),
                                             item["path"]))
-    if not instructions:
-        report("missing_instructions", path=args.scope)
-    if not any(Path(item["path"]).name.upper().startswith("README") for item in applicable):
-        report("missing_readme", path=args.scope)
-    if not any(item["category"] == "specification" for item in applicable):
-        report("missing_specification", path=args.scope)
-    if not any(item["category"] in {"coordination", "evidence"} for item in applicable):
-        report("missing_task_or_evidence_context", path=args.scope)
     authority_diagnostics(applicable, report)
-    commands = static_context(project, applicable, texts, locations, report)
-    if not commands:
-        report("missing_test_commands", path=args.scope)
+    commands = static_context(project, applicable, texts, locations, incomplete, report)
     proposals = andes_review(applicable, texts, report)
     git = git_observation(fd, root, captured)
     lifecycle = summarize(records, origins, context, args.project_id, args.snapshot_sha256, git, report)
+    gaps, context_actions = context_gaps(args.scope, args.project_id, applicable, instructions, commands,
+                                         records, origins, context, lifecycle)
     inventory = [{"path": source["path"], "sha256": source["sha256"]} for source in sources]
     for path, observed in project.directories.items():
         if project.directory_stamp(path) != observed:
@@ -279,7 +329,7 @@ def build_index(args, root, fd):
         "test_commands": commands, "task_references": [reference(item) for item in applicable
                                                       if item["category"] == "coordination"],
         "evidence_references": [reference(item) for item in applicable if item["category"] == "evidence"],
-        "diagnostics": report.result(), "proposed_actions": proposals + lifecycle["actions"],
+        "diagnostics": report.result(gaps), "proposed_actions": proposals + lifecycle["actions"] + context_actions,
         "prerequisites": lifecycle["prerequisites"], "lifecycle": lifecycle,
         "inventory_sha256": digest(canonical(inventory)),
         **({"project_id": args.project_id} if args.project_id else {}),
@@ -290,6 +340,7 @@ def build_index(args, root, fd):
         "observations": {
             "git": git, "project": stamp(root_info), "directories": project.directories,
             "entries": project.entries, "sources": {path: identity for path, (_, identity) in captured.items()},
+            **({"control_sha256": control_sha256} if control_sha256 else {}),
             **({"caller_snapshot_sha256": args.snapshot_sha256} if args.snapshot_sha256 else {}),
         },
     }
@@ -413,7 +464,7 @@ def selection(args, packet, captured, status):
 
 def retrieve(args, root, fd):
     report = Diagnostics()
-    packet = read_control(args.index, os.fstat(fd), MAX_INDEX_BYTES)
+    packet, _ = read_control(args.index, os.fstat(fd), MAX_INDEX_BYTES)
     verify_index(packet)
     captured = check_freshness(root, fd, packet, report)
     status = "stale" if report.items else "current"
@@ -427,6 +478,7 @@ def retrieve(args, root, fd):
         matches, code = [], 1
     return {
         "schema_version": VERSION, "kind": "project_context_retrieval", "status": status,
+        "external_controls": "not_revalidated", "execution_authority": "not_assessed",
         "index_sha256": packet["index_sha256"], "diagnostics": report.result(), "results": matches,
     }, code
 

@@ -272,7 +272,8 @@ class OrientationTest(unittest.TestCase):
                     if item["code"] == "review_candidate_installer_status"]
         self.assertEqual({item["references"][0]["path"] for item in findings}, set(paths[:2]))
         self.assertTrue(any("unittest" in item["command"] for item in result["index"]["test_commands"]))
-        self.assertEqual(len(result["index"]["proposed_actions"]), len(findings))
+        prose_actions = [item for item in result["index"]["proposed_actions"] if "references" in item]
+        self.assertEqual(len(prose_actions), len(findings))
         self.write(paths[2], "Different bytes")
         self.assertNotIn("review_candidate_installer_status", self.codes(self.command()))
 
@@ -293,6 +294,124 @@ class OrientationTest(unittest.TestCase):
         self.assertIn("source_size_limit", self.codes(value))
         self.assertIn("target_observation_unavailable", self.codes(value))
         self.assertNotIn("missing_test_target", self.codes(value))
+
+    def test_refused_make_metadata_keeps_targets_unobservable(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke"]}')
+        outside = self.base / "outside-make"
+        outside.write_text("smoke:\n")
+        makefile = self.project / "Makefile"
+        makefile.symlink_to(outside)
+        for kind in ("symlink", "directory", "hard link", "unreadable"):
+            with self.subTest(kind=kind):
+                before = makefile.lstat()
+                value = self.command()
+                self.assertIn("target_observation_unavailable", self.codes(value))
+                self.assertNotIn("missing_test_target", self.codes(value))
+                self.assertFalse(value["index"]["test_commands"])
+                after = makefile.lstat()
+                self.assertEqual((before.st_mode, before.st_ino, before.st_ctime_ns),
+                                 (after.st_mode, after.st_ino, after.st_ctime_ns))
+            if kind == "symlink":
+                makefile.unlink()
+                makefile.mkdir()
+            elif kind == "directory":
+                makefile.rmdir()
+                os.link(outside, makefile)
+            elif kind == "hard link":
+                makefile.unlink()
+                if os.geteuid() == 0:
+                    break
+                makefile.write_text("smoke:\n")
+                makefile.chmod(0)
+                self.addCleanup(makefile.chmod, 0o600)
+
+    def test_discovery_entry_limit_does_not_prove_target_absence(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke"]}')
+        makefile = self.write("docs/Makefile", "smoke:\n")
+        for number in range(4096):
+            (makefile.parent / f"entry-{number:04d}").touch()
+        value = self.command()
+        self.assertIn("entry_limit", self.codes(value))
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+        self.assertFalse(value["index"]["test_commands"])
+
+    def test_invalid_npm_scripts_are_unobservable_and_valid_scripts_remain_available(self):
+        self.write("project-orientation.json", json.dumps({
+            "test_targets": ["smoke", "blank", "nul", "test", "absent"]}))
+        self.write("package.json", json.dumps({
+            "scripts": {"smoke": 42, "blank": "  ", "nul": "x\x00y", "test": "runner --check"}}))
+        value = self.command()
+        index = value["index"]
+        self.assertEqual([item["command"] for item in index["test_commands"]], ["npm run test"])
+        for code, expected in (("invalid_package_script", {"smoke", "blank", "nul"}),
+                               ("target_observation_unavailable", {"smoke", "blank", "nul"}),
+                               ("missing_test_target", {"absent"})):
+            self.assertEqual({item["target"] for item in index["diagnostics"] if item["code"] == code}, expected)
+
+    def test_target_presence_and_absence_use_inspected_metadata(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
+        self.write("Makefile", "smoke:\n")
+        result = self.command()["index"]
+        self.assertEqual([item["command"] for item in result["test_commands"]], ["make smoke"])
+        self.assertEqual([(item["code"], item["target"]) for item in result["diagnostics"] if "target" in item],
+                         [("missing_test_target", "absent")])
+
+    def test_missing_context_recommendations_are_scoped_and_evidence_does_not_bind_tasks(self):
+        self.write("lab/evidence/note.md", "# An existing evidence note\n")
+        self.write("other/README.md", "# A different component\n")
+        before = snapshot(self.project)
+        args = ("--scope", "lab")
+        value = self.export(*args)
+        self.assertEqual(value, self.command("index", *args))
+        self.assertEqual(snapshot(self.project), before)
+        expected = {"missing_readme", "missing_instructions", "missing_specification",
+                    "missing_test_commands", "missing_project_id", "missing_task_contract"}
+        actions = value["index"]["proposed_actions"]
+        self.assertEqual({item["diagnostic_code"] for item in actions}, expected)
+        self.assertEqual(len(actions), len(expected))
+        self.assertTrue(all(item["status"] == "recommendation" and item["scope"] == "lab" for item in actions))
+        self.assertTrue(expected <= self.codes(value))
+        self.assertTrue(value["index"]["evidence_references"])
+
+    def test_matching_task_context_distinguishes_missing_authority_and_evidence(self):
+        fixtures, _, control, _ = self.lifecycle_fixture({"kind": "snapshot", "snapshot_sha256": "a" * 64})
+        self.write("lab/evidence/review.md", "# Unbound evidence note\n")
+        options = ("--scope", "lab", "--project-id", PROJECT_ID,
+                   "--record", fixtures["contract"].relative_to(self.project))
+        result = self.command("index", *options)
+        self.assertTrue({"missing_task_authority", "missing_evidence_context"} <= self.codes(result))
+        self.assertNotIn("missing_task_contract", self.codes(result))
+        result = self.command("index", *options, "--context", control, "--snapshot-sha256", "a" * 64,
+                              "--record", fixtures["check"].relative_to(self.project))
+        self.assertNotIn("missing_task_authority", self.codes(result))
+        self.assertNotIn("missing_evidence_context", self.codes(result))
+
+    def test_retrieval_source_freshness_has_no_renewed_authority(self):
+        root_doc = self.write("AGENTS.md", "# Guidance\n")
+        _, context, control, options = self.lifecycle_fixture({"kind": "snapshot", "snapshot_sha256": "a" * 64})
+        bindings = self.base / "path-do-not-export.json"
+        bindings.write_text(json.dumps({"AGENTS.md": {
+            "sha256": hashlib.sha256(root_doc.read_bytes()).hexdigest(), "category": "normative"}}))
+        expected = {key: hashlib.sha256(path.read_bytes()).hexdigest()
+                    for key, path in (("bindings", bindings), ("validation_context", control))}
+        value = self.export("--bindings", bindings, "--context", control, "--project-id", PROJECT_ID,
+                            "--snapshot-sha256", "a" * 64, *options)
+        bindings.write_text("{}")
+        context["inputs"]["fixture"] = "b" * 64
+        control.write_text(json.dumps(context))
+        result = self.retrieve("--category", "normative")
+        self.assertEqual(result["status"], "current")
+        self.assertEqual(result["results"][0]["authority"]["status"], "trusted")
+        self.assertEqual(result["external_controls"], "not_revalidated")
+        self.assertEqual(result["execution_authority"], "not_assessed")
+        self.assertEqual(value["observations"]["control_sha256"], expected)
+        self.assertNotIn("path-do-not-export.json", self.index.read_text())
+        # A prior v1 observation envelope can be retrieved with the same authority boundary.
+        del value["observations"]["control_sha256"]
+        self.index.write_text(json.dumps(value))
+        older = self.retrieve("--category", "normative")
+        self.assertEqual(older["execution_authority"], "not_assessed")
 
     def test_command_cap_preserves_presence_of_late_declared_targets(self):
         self.write("project-orientation.json", '{"test_targets":["final-check","final-package-check"]}')
