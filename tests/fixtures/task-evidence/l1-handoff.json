@@ -1,0 +1,73 @@
+{
+  "blockers": [],
+  "changed_artifacts": [],
+  "completed_work": [
+    "Verified unchanged fixture."
+  ],
+  "contract_sha256": "d2c53d2981d839507b722545449addfe73161857b2f5d08701b1662de28ad12b",
+  "decisions": [],
+  "evidence": [
+    {
+      "access": "public",
+      "availability": "available",
+      "evidence_sha256": "230df4f26f33126094d2522dac6fc12f6e0b2f0247002da5ada667ad62ce4eed",
+      "issuer_schema": {
+        "id": "andes.evidence_receipt",
+        "version": "1.0.0"
+      },
+      "kind": "evidence_reference",
+      "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+      "provenance": [],
+      "schema_version": "1.0.0"
+    }
+  ],
+  "grant": {
+    "authorization_id": "fixture-grant",
+    "scope": {
+      "limits": {
+        "wall_seconds": 120
+      },
+      "permissions": [
+        "local-test"
+      ],
+      "write_paths": [
+        "src"
+      ]
+    }
+  },
+  "human_gates": [],
+  "inputs": {
+    "fixture": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+  },
+  "kind": "handoff",
+  "next_action": {
+    "authorization_id": "fixture-grant",
+    "description": "Repeat local verification.",
+    "scope": {
+      "limits": {
+        "wall_seconds": 120
+      },
+      "permissions": [
+        "local-test"
+      ],
+      "write_paths": [
+        "src"
+      ]
+    },
+    "status": "authorized"
+  },
+  "omitted_checks": [],
+  "owner": {
+    "id": "owner",
+    "type": "agent"
+  },
+  "prerequisites": [],
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "schema_version": "1.0.0",
+  "source": {
+    "commit": "1234567890abcdef1234567890abcdef12345678",
+    "dirty_state": "clean",
+    "kind": "git"
+  },
+  "task_id": "synthetic-task"
+}

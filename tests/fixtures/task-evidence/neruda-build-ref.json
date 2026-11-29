@@ -1,0 +1,26 @@
+{
+  "access": "public",
+  "artifact": {
+    "id": "pdf",
+    "sha256": "efe7f08d61e87be7100be6aab7df59ae6753fe82c2771d104f89d94e57582757",
+    "type": "document"
+  },
+  "availability": "available",
+  "evidence_sha256": "2156df99826fc166bfa7d5ddbf3460adc542da63681ce02b524affd92df3d001",
+  "issuer_schema": {
+    "id": "neruda.build-receipt",
+    "version": "2"
+  },
+  "kind": "evidence_reference",
+  "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981",
+  "provenance": [
+    {
+      "evidence": {
+        "evidence_sha256": "bfe1ca84659b887dd4f95057be24c46143f6badc9492a6623f7019d17f71a386",
+        "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981"
+      },
+      "relation": "uses"
+    }
+  ],
+  "schema_version": "1.0.0"
+}

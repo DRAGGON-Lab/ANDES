@@ -1,0 +1,19 @@
+{
+  "access": "controlled",
+  "artifact": {
+    "id": "dataset-artifact",
+    "sha256": "6e8e2e31a96ac26e3d3853e4ce19f9e25b08116bad75b9d4194f1f5b00b5de4a",
+    "type": "dataset"
+  },
+  "availability": "available",
+  "evidence_sha256": "7d5f0187bfd314fae024256c4ddcda42bee1da94bb8e1671973c820a06111792",
+  "issuer_schema": {
+    "id": "example.synthetic",
+    "version": "1"
+  },
+  "kind": "evidence_reference",
+  "locator": "opaque:fixture-dataset",
+  "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981",
+  "provenance": [],
+  "schema_version": "1.0.0"
+}

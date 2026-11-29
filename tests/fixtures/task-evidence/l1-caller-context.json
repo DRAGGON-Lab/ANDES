@@ -1,0 +1,66 @@
+{
+  "accepted_dependencies": [],
+  "checks": {
+    "smoke": {
+      "attempt_sha256": "5e848da3b9ff76abc737d0a6e2b64f5ec30c91e60fc699cd02473a816a783f77",
+      "environment": {
+        "sha256": "ba5285161ba6eed0085fb13784ce5c92f70ebc268b94fd66aa1d68a32884204d",
+        "tools": {
+          "fixture-tool": "1.0.0"
+        }
+      },
+      "method": "fixture check",
+      "outputs": [
+        {
+          "id": "log",
+          "sha256": "adf531a2f650f650b4abf9a8eed80d78ee2d6e095820a720ca55b4c238c5942b",
+          "type": "log"
+        }
+      ],
+      "producer": {
+        "id": "owner",
+        "type": "agent"
+      },
+      "receipt_sha256": "230df4f26f33126094d2522dac6fc12f6e0b2f0247002da5ada667ad62ce4eed"
+    }
+  },
+  "contract_sha256": "d2c53d2981d839507b722545449addfe73161857b2f5d08701b1662de28ad12b",
+  "execution_grant": {
+    "id": "fixture-grant",
+    "provenance": "Synthetic approval outside the task record.",
+    "scope": {
+      "limits": {
+        "wall_seconds": 120
+      },
+      "permissions": [
+        "local-test"
+      ],
+      "write_paths": [
+        "src"
+      ]
+    }
+  },
+  "external_evidence": [],
+  "handoff_approval": {
+    "handoff_sha256": "c637dc76d45479340f30f2e8075d95f089edfc0c49dd6dfe7321975c8ddd6242",
+    "provenance": "Synthetic operator next-action approval."
+  },
+  "inputs": {
+    "fixture": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+  },
+  "kind": "validation_context",
+  "minimum_rigour": "L1",
+  "owner": {
+    "id": "owner",
+    "type": "agent"
+  },
+  "previous_contract_sha256": null,
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "schema_version": "1.0.0",
+  "source": {
+    "commit": "1234567890abcdef1234567890abcdef12345678",
+    "dirty_state": "clean",
+    "kind": "git"
+  },
+  "task_id": "synthetic-task"
+}

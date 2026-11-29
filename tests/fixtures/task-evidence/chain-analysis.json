@@ -1,0 +1,26 @@
+{
+  "access": "public",
+  "artifact": {
+    "id": "analysis-artifact",
+    "sha256": "a5da66866c48b3f0c561bf6edfe0d7925e1619e41a725bb318b4fda4142d8d6a",
+    "type": "analysis"
+  },
+  "availability": "available",
+  "evidence_sha256": "0e602d805f55ffce2c8a2e3d925c9a7047baf14b25d7d74cf3a57ebf838568e8",
+  "issuer_schema": {
+    "id": "example.synthetic",
+    "version": "1"
+  },
+  "kind": "evidence_reference",
+  "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981",
+  "provenance": [
+    {
+      "evidence": {
+        "evidence_sha256": "7d5f0187bfd314fae024256c4ddcda42bee1da94bb8e1671973c820a06111792",
+        "project_id": "1b31b81c-0f64-46ca-962b-f3a9fc829981"
+      },
+      "relation": "derived_from"
+    }
+  ],
+  "schema_version": "1.0.0"
+}

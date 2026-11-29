@@ -1,0 +1,53 @@
+{
+  "contract_sha256": "d2c53d2981d839507b722545449addfe73161857b2f5d08701b1662de28ad12b",
+  "dimensions": {
+    "engineering_quality": {
+      "evidence": [],
+      "rationale": "Outside this fixture's scope.",
+      "status": "not_applicable"
+    },
+    "functional_correctness": {
+      "evidence": [
+        {
+          "access": "public",
+          "availability": "available",
+          "evidence_sha256": "230df4f26f33126094d2522dac6fc12f6e0b2f0247002da5ada667ad62ce4eed",
+          "issuer_schema": {
+            "id": "andes.evidence_receipt",
+            "version": "1.0.0"
+          },
+          "kind": "evidence_reference",
+          "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+          "provenance": [],
+          "schema_version": "1.0.0"
+        }
+      ],
+      "rationale": "Observed named check.",
+      "status": "pass"
+    },
+    "human_understanding": {
+      "evidence": [],
+      "rationale": "Outside this fixture's scope.",
+      "status": "not_applicable"
+    },
+    "mathematical_correctness": {
+      "evidence": [],
+      "rationale": "Outside this fixture's scope.",
+      "status": "not_applicable"
+    },
+    "reproducibility": {
+      "evidence": [],
+      "rationale": "Outside this fixture's scope.",
+      "status": "not_applicable"
+    },
+    "scientific_validity": {
+      "evidence": [],
+      "rationale": "Outside this fixture's scope.",
+      "status": "not_applicable"
+    }
+  },
+  "kind": "quality_assessment",
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "schema_version": "1.0.0",
+  "task_id": "synthetic-task"
+}

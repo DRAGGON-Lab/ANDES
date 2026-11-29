@@ -1,0 +1,61 @@
+{
+  "criteria": [
+    {
+      "checks": [
+        {
+          "dimensions": [
+            "functional_correctness"
+          ],
+          "evidence_type": "measurement",
+          "id": "smoke",
+          "purpose": "check"
+        }
+      ],
+      "condition": "Run the named fixture check.",
+      "gate": "hard",
+      "id": "smoke-criterion"
+    }
+  ],
+  "grant": {
+    "authorization_id": "fixture-grant",
+    "scope": {
+      "limits": {
+        "wall_seconds": 120
+      },
+      "permissions": [
+        "local-test"
+      ],
+      "write_paths": [
+        "src"
+      ]
+    }
+  },
+  "human_gate": false,
+  "inputs": {
+    "fixture": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+  },
+  "kind": "task_contract",
+  "non_goals": [
+    "Publish a claim."
+  ],
+  "objective": "Verify the synthetic task through its specified checks.",
+  "owner": {
+    "id": "owner",
+    "type": "agent"
+  },
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "rigour": {
+    "requested": "L1",
+    "required": "L1"
+  },
+  "schema_version": "1.0.0",
+  "scope": [
+    "Read and verify fixture."
+  ],
+  "source": {
+    "commit": "1234567890abcdef1234567890abcdef12345678",
+    "dirty_state": "clean",
+    "kind": "git"
+  },
+  "task_id": "synthetic-task"
+}
