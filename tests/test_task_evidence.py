@@ -140,6 +140,19 @@ def approve(context, support):
     }
 
 
+def reobserve(bundle, *, attempt_id=None, **fields):
+    context, _, attempt, receipts, assessment = bundle
+    context.update(fields)
+    attempt.update(fields)
+    if attempt_id is not None:
+        attempt['attempt_id'] = attempt_id
+    for name, receipt in receipts.items():
+        previous = digest(receipt)
+        receipt.update(**fields, attempt_id=attempt['attempt_id'], attempt_sha256=digest(attempt))
+        context["checks"][name]["attempt_sha256"] = digest(attempt)
+        rebind(context, receipts, assessment, name, previous)
+
+
 def link_receipt(bundle, name, *refs):
     context, _, _, receipts, assessment = bundle
     previous = digest(receipts[name])
@@ -531,6 +544,59 @@ class TaskEvidenceTests(unittest.TestCase):
             rebind(context, receipts, assessment, "optional", previous)
             self.assertEqual(self.evaluate(bundle)[:2], (True, True))
             self.assertEqual(self.evaluate(bundle)[4], support)
+
+    def test_correction_frozen_contract_inputs_and_evolving_implementation(self):
+        contract = project_contract()
+        contract["inputs"].update(dataset=sample("dataset a"), **{"held-out": sample("held-out a")})
+        bundle = make_bundle(contract)
+        advanced = GIT | {"commit": "a" * 40, "snapshot_sha256": sample("new implementation inventory")}
+        bundle[0]["source"] = advanced
+        self.expect("receipt_stale_inputs", bundle)
+        reobserve(bundle, source=advanced)
+        self.assertTrue(self.evaluate(bundle)[0])
+        self.assertNotEqual(bundle[0]["source"], contract["source"])
+        dirty_work = GIT | {"dirty_state": "dirty", "snapshot_sha256": sample("changed implementation")}
+        reobserve(bundle, source=dirty_work)
+        self.assertTrue(self.evaluate(bundle)[0])
+
+        for source, inputs in (
+            (advanced, contract["inputs"] | {"dataset": sample("dataset b")}),
+            (GIT, contract["inputs"] | {"dataset": sample("dataset b")}),
+            (GIT, contract["inputs"] | {"held-out": sample("held-out b")}),
+            (GIT, {key: value for key, value in contract["inputs"].items() if key != "dataset"}),
+            (GIT, contract["inputs"] | {"unexpected": sample("unapproved input")}),
+        ):
+            with self.subTest(source=source, inputs=inputs):
+                reobserve(bundle, source=source, inputs=inputs)
+                self.expect("frozen_input_mismatch", bundle)
+
+        standalone = make_bundle(project_contract("L3"))
+        reobserve(standalone, source={"kind": "snapshot", "snapshot_sha256": sample("new standalone implementation")})
+        self.assertTrue(self.evaluate(standalone)[0])
+
+    def test_correction_protected_input_revisions_require_exact_approval_and_fresh_evidence(self):
+        contract = project_contract()
+        contract["inputs"]["dataset"] = sample("dataset a")
+        _, _, old_attempt, old_receipts, _ = make_bundle(contract)
+        previous = old_receipts["smoke"]
+
+        for changed in ({"fixture": contract["inputs"]["fixture"]},
+                        contract["inputs"] | {"dataset": sample("dataset b")},
+                        contract["inputs"] | {"extra": sample("approved new input")}):
+            with self.subTest(changed=changed):
+                revision = contract | {"supersedes": digest(contract), "inputs": changed}
+                bundle = make_bundle(revision)
+                reobserve(bundle, attempt_id="attempt-two")
+                context = bundle[0]
+                history = (contract, old_attempt, previous)
+                self.expect("revision_approval_required", bundle, *history)
+                context["revision_approval"] = {"prior_sha256": digest(contract), "new_sha256": digest(revision),
+                                                "provenance": "Operator approved this protected input revision."}
+                self.assertTrue(self.evaluate(bundle, *history)[0])
+                context["checks"]["smoke"]["receipt_sha256"] = digest(previous)
+                context["checks"]["smoke"]["attempt_sha256"] = digest(old_attempt)
+                self.expect("receipt_wrong_contract", bundle, *history)
+                self.assertEqual(validator.structural_errors(previous), [])
 
     def test_correction_human_attestation_requires_human_for_any_purpose(self):
         contract = project_contract()

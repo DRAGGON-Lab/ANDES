@@ -21,6 +21,12 @@ Hash the exact UTF-8 bytes of each record with SHA-256, including formatting and
 
 A Git source records the full commit ID and clean or dirty status. Dirty source also requires a snapshot hash of an explicit inventory of relevant inputs. For a standalone or non-Git source, use the inventory hash as its source identity. An inventory is a committed or explicitly supplied UTF-8 JSON list sorted by unique input key. Each entry contains a stable relative path or opaque identifier and the SHA-256 of its actual bytes or an explicit deletion marker. Include relevant tracked, untracked and deleted inputs, and fingerprint other inputs such as datasets by name in `inputs`. Keep externally controlled materials in their approved location. Supply an unknown-source reason for incomplete historical records. The CLI does not collect or reconstruct inventories.
 
+### Protected inputs and evolving implementation
+
+Every named `TaskContract.inputs` digest is protected for that contract revision. The current context's input map must equal it exactly. An added, removed, or changed entry requires a new contract revision and an external approval binding both the previous and new exact contract digests. Declare frozen datasets, experimental inputs, and held-out evaluation identities in this map before execution. Historical attempts and receipts retain their original bindings. Current validation refuses them for the revised contract until fresh evidence is supplied.
+
+`TaskContract.source` records the initial source identity. The caller-trusted current context records the actual source to be evaluated, which may evolve within the authorized task scope. Current attempts, receipts, and handoffs must match that current source and protected input map. This works with Git commits and dirty snapshots or with new non-Git snapshot digests. Evolving state belongs in the current source inventory and snapshot, or in outputs and evidence references for intermediate artifacts. The source inventory can be supplied with a Git commit to identify relevant implementation state. The validator does not collect these fingerprints or enforce write scope. This rule changes semantic validation only. The v1 wire fields are unchanged.
+
 ## Offline checks and authority
 
 Run the example commands from the checkout after `uv sync --locked`.

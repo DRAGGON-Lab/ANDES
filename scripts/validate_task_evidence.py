@@ -241,6 +241,8 @@ class CurrentValidation:
                 self.flag("missing_rigour_controls", where)
         if context["source"]["kind"] == "unknown":
             self.flag("unknown_current_source", "context/source")
+        if context["inputs"] != contract["inputs"]:
+            self.flag("frozen_input_mismatch", "context/inputs")
 
     def check_receipt(self, check_id, criterion, check, expected, contract):
         context = self.context
