@@ -43,6 +43,8 @@ On success, stdout carries one JSON object and the command exits 0. The resoluti
 
 Invalid artifacts or targets exit 1 with stderr and empty stdout. Missing required options and argument syntax errors exit 2. A supplied pin with invalid contents exits 1.
 
+Build and verify the real core with the [A2.5 candidate quickstart](core-release-candidate.md).
+
 ## Reproduce with the synthetic fixture
 
 Run the following from the repository root after the [locked setup](development-workflow.md#local-and-ci-verification). The checked-in pin lives beside the fixture directory and is read separately. For a real review, obtain the pin from the trusted release record.
