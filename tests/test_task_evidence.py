@@ -266,6 +266,23 @@ class TaskEvidenceTests(unittest.TestCase):
         self.expect("handoff_authorization_required", bundle, handoff | {"next_action": next_action})
         self.expect("stale_handoff", bundle, handoff | {"inputs": {}})
 
+    def test_exact_approved_handoff_cannot_use_a_receipt_with_missing_ancestry(self):
+        context, contract, attempt, receipts, assessment = bundle = make_bundle(project_contract("L2"))
+        receipt = receipts["second-review"]
+        prior = digest(receipt)
+        receipt["references"] = [reference(None, availability="missing", reason="Missing required observation.")]
+        rebind(context, receipts, assessment, "second-review", prior)
+        prior_smoke = digest(receipts["smoke"])
+        receipts["smoke"]["reviews"] = [reference(digest(receipt))]
+        rebind(context, receipts, assessment, "smoke", prior_smoke)
+        handoff = make_handoff(context, contract, receipts["smoke"])
+        context["handoff_approval"] = {"handoff_sha256": digest(handoff), "provenance": "Fixture approval."}
+        result = self.evaluate(bundle, handoff)
+        self.assertEqual(result[:3], (False, False, False))
+        self.assertIn("unresolved_evidence_reference", result[3])
+        self.assertIn("handoff_unresolved_evidence", result[3])
+        self.assertNotIn((PROJECT, digest(receipts["smoke"])), result[4])
+
     def test_cross_project_identifiers_and_restricted_evidence(self):
         context, contract, attempt, receipts, assessment = bundle = make_bundle()
         ref = reference(sample("external receipt"), project=NERUDA, issuer={"id": "neruda.figure", "version": "1"},

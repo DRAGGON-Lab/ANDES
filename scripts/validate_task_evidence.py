@@ -258,8 +258,6 @@ class CurrentValidation:
             return
         if receipt["outcome"] == "succeeded":
             self.valid_receipts[digest] = receipt
-            if criterion["gate"] == "hard":
-                self.support.update((context["project_id"], item) for item in (digest, receipt["attempt_sha256"]))
         elif criterion["gate"] == "hard":
             self.flag("required_check_not_passed", where)
 
@@ -320,18 +318,31 @@ class CurrentValidation:
             elif criterion["gate"] == "hard":
                 self.flag("missing_required_check", f"checks/{check_id}")
 
-        for receipt in self.valid_receipts.values():
-            where = f"checks/{receipt['check_id']}"
+        self.prune_unresolved_receipts()
+        for digest, receipt in self.valid_receipts.items():
+            if self.checks[receipt["check_id"]][0]["gate"] == "hard":
+                self.support.update((receipt["project_id"], item) for item in (digest, receipt["attempt_sha256"]))
             for reference in receipt.get("references", []) + receipt.get("reviews", []):
-                if not self.supports(reference):
+                self.support.update(self.provenance_keys(reference))
+
+    def prune_unresolved_receipts(self):
+        while True:
+            invalid = set()
+            for digest, receipt in self.valid_receipts.items():
+                where = f"checks/{receipt['check_id']}"
+                if any(not self.supports(ref) for ref in receipt.get("references", []) + receipt.get("reviews", [])):
                     self.flag("unresolved_evidence_reference", where)
-                else:
-                    self.support.update(self.provenance_keys(reference))
-            for reference in receipt.get("reviews", []):
-                review = self.valid_receipts.get(reference.get("evidence_sha256"), {})
-                if (review.get("purpose") not in REVIEW_PURPOSES or review.get("project_id") != reference["project_id"]
-                        or reference["issuer_schema"] != NATIVE_ISSUER):
-                    self.flag("invalid_review_reference", where)
+                    invalid.add(digest)
+                for reference in receipt.get("reviews", []):
+                    review = self.valid_receipts.get(reference.get("evidence_sha256"), {})
+                    if (review.get("purpose") not in REVIEW_PURPOSES or review.get("project_id") != reference["project_id"]
+                            or reference["issuer_schema"] != NATIVE_ISSUER):
+                        self.flag("invalid_review_reference", where)
+                        invalid.add(digest)
+            if not invalid:
+                return
+            for digest in invalid:
+                del self.valid_receipts[digest]
 
     def assessment(self):
         context = self.context
