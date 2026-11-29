@@ -1,0 +1,339 @@
+"""Observable A3.2 CLI acceptance checks against disposable projects."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from jsonschema import Draft202012Validator
+
+REPO = Path(__file__).resolve().parents[1]
+CLI = REPO / "scripts/orient_project.py"
+RECORDS = REPO / "tests/fixtures/task-evidence"
+PROJECT_ID = "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09"
+
+
+def snapshot(root):
+    result = {}
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        target = os.readlink(path) if path.is_symlink() else (
+            path.read_bytes() if path.is_file() else None)
+        result[path.relative_to(root).as_posix()] = (
+            info.st_mode, info.st_ino, info.st_nlink, info.st_mtime_ns, info.st_ctime_ns, target)
+    return result
+
+
+class OrientationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.project = self.base / "project"
+        self.project.mkdir()
+        self.index = self.base / "orientation.json"
+
+    def write(self, path, content):
+        target = self.project / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode() if isinstance(content, str) else content)
+        return target
+
+    def command(self, mode="index", *args, code=0, root=None):
+        result = subprocess.run(
+            [sys.executable, "-B", str(CLI), mode, "--project", str(root or self.project), *map(str, args)],
+            text=True, capture_output=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout[:3000])
+        return json.loads(result.stdout)
+
+    def export(self, *args):
+        result = self.command("index", "--export", self.index, *args)
+        self.assertEqual(result, json.loads(self.index.read_bytes()))
+        schema = json.loads((REPO / "schemas/project-context-v1.schema.json").read_bytes())
+        Draft202012Validator(schema).validate(result)
+        return result
+
+    def retrieve(self, *args, code=0, root=None):
+        return self.command("retrieve", "--index", self.index, *args, code=code, root=root)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.project, *args], check=True,
+                              text=True, capture_output=True).stdout.strip()
+
+    def codes(self, result):
+        return {item["code"] for item in result.get("diagnostics", result["index"]["diagnostics"]
+                                                   if "index" in result else [])}
+
+    def test_mixed_layout_reproducible_and_selective(self):
+        self.write("README.md", "# Root overview\n")
+        self.write("AGENTS.md", "# Root instruction\n")
+        self.write("bench/AGENTS.md", "# Local instruction\n")
+        self.write("other/AGENTS.md", "# Irrelevant instruction\n")
+        self.write("notes/unusual.rst", "Special method\n==============\n")
+        self.write(".andes/state/receipt.json", "PRIVATE-SENTINEL")
+        self.write(".agents/skills/review/SKILL.md", "PRIVATE-SENTINEL")
+        self.write("bench/protected-data/README.md", "PRIVATE-SENTINEL")
+        original = snapshot(self.project)
+        opts = ("--scope", "bench", "--source", "notes/unusual.rst")
+        first = self.export(*opts)
+        self.assertEqual(first, self.command("index", *opts))
+        clone = self.base / "copy"
+        shutil.copytree(self.project, clone)
+        self.assertEqual(first["index_sha256"], self.command("index", *opts, root=clone)["index_sha256"])
+        self.assertEqual(original, snapshot(self.project))
+        self.assertNotIn("PRIVATE-SENTINEL", json.dumps(first))
+        self.assertEqual([item["path"] for item in first["index"]["instructions"]],
+                         ["AGENTS.md", "bench/AGENTS.md"])
+        result = self.retrieve("--query", "local instruction", "--category", "normative")
+        self.assertEqual([item["path"] for item in result["results"]], ["bench/AGENTS.md"])
+        self.assertNotIn("excerpt", result["results"][0])
+
+    def test_excerpt_requires_exact_selection_and_current_root(self):
+        self.write("README.md", "# Introduction\n" + "é" * 3000)
+        self.write("docs/notes.md", "# Notes\n")
+        fixture = self.export()
+        source = next(item for item in fixture["index"]["sources"] if item["path"] == "README.md")
+        self.retrieve("--excerpt", "--query", "introduction", code=1)
+        self.retrieve("--excerpt", "--source-id", "README.md", code=1)
+        excerpt = self.retrieve("--excerpt", "--source-id", source["id"])["results"][0]["excerpt"]
+        self.assertLessEqual(len(excerpt.encode()), 4096)
+        copy = self.base / "copy"
+        shutil.copytree(self.project, copy)
+        self.assertIn("project_replaced", self.codes(self.retrieve(root=copy, code=1)))
+        old = self.project / "README.md"
+        replacement = self.write("replacement", old.read_bytes())
+        replacement.replace(old)
+        result = self.retrieve("--excerpt", "--source-id", source["id"], code=1)
+        self.assertIn("source_replaced", self.codes(result))
+        self.assertNotIn("excerpt", json.dumps(result.get("results", [])))
+
+    def test_changed_removed_and_added_sources(self):
+        self.write("README.md", "# Root\n")
+        self.write("docs/removed.md", "# Remove me\n")
+        self.export()
+        self.write("README.md", "# Different content\n")
+        (self.project / "docs/removed.md").unlink()
+        self.write("docs/added.md", "# Newly available\n")
+        result = self.retrieve()
+        self.assertEqual(result["status"], "stale")
+        self.assertTrue({"source_changed", "source_removed", "directory_changed"} <= self.codes(result))
+
+    def test_bound_authority_and_structural_conflicts(self):
+        first = self.write("AGENTS.md", "# Governing instructions\n")
+        second = self.write("policy.md", "# Extra instructions\n")
+        prior = self.write("docs/decisions/ADR-000.md", "# Prior decision\n")
+        self.write("docs/decisions/ADR-001.md", "# Self-proclaimed accepted decision\n")
+        self.write("pyproject.toml", '[project]\nversion = "2.0"\n[project.scripts]\napp = "missing:main"\n')
+        self.write("Makefile", "check:\n\ttouch should-never-exist\n")
+        spec = self.write("project-orientation.json", json.dumps({
+            "version": "1.0", "entrypoints": {"run": "missing.py"}, "test_targets": ["absent"],
+        }, indent=2))
+        binding = self.base / "bindings.json"
+        binding.write_text(json.dumps({
+            p.relative_to(self.project).as_posix(): {
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "category": category,
+                **({"decision": "superseded"} if p == prior else {}),
+            } for p, category in ((first, "normative"), (second, "normative"),
+                                  (prior, "normative"), (spec, "specification"))
+        }))
+        value = self.command("index", "--source", "policy.md", "--bindings", binding)
+        index = value["index"]
+        self.assertTrue({"ambiguous_precedence", "missing_entrypoint", "missing_test_target",
+                         "version_mismatch"} <= self.codes(value))
+        adr = next(item for item in index["sources"] if item["path"].endswith("ADR-001.md"))
+        self.assertEqual(adr["authority"]["status"], "unbound")
+        self.assertFalse((self.project / "should-never-exist").exists())
+        first.write_text("# Changed instructions\n")
+        self.assertIn("trust_digest_mismatch", self.codes(
+            self.command("index", "--source", "policy.md", "--bindings", binding)))
+
+    def test_read_boundaries_and_exclusive_export(self):
+        self.write("README.md", "# Main\n")
+        private = self.write("private/README.md", "DO-NOT-READ")
+        self.write("docs/huge.md", b"x" * (256 * 1024 + 1))
+        denied = self.write("docs/denied.md", "DO-NOT-READ")
+        denied.chmod(0)
+        self.addCleanup(denied.chmod, 0o600)
+        (self.project / "docs/link.md").symlink_to(private)
+        os.link(private, self.project / "docs/hard.md")
+        os.mkfifo(self.project / "docs/pipe.md")
+        self.write("docs/embedded/.git/HEAD", "metadata")
+        self.write("docs/embedded/README.md", "DO-NOT-READ")
+        self.write("docs/a/b/c/d/deep.md", "TOO-DEEP")
+        result = self.export("--source", "private/README.md", "--source", "docs/embedded/README.md")
+        self.assertTrue({"excluded_path", "unsafe_entry", "nested_repository", "source_size_limit",
+                         "depth_limit"} <= self.codes(result))
+        if os.geteuid() != 0:
+            self.assertIn("unreadable_source", self.codes(result))
+        rendered = json.dumps(result)
+        self.assertNotIn("DO-NOT-READ", rendered)
+        self.assertNotIn("TOO-DEEP", rendered)
+        original = self.index.read_bytes()
+        self.command("index", "--export", self.index, code=1)
+        self.command("index", "--export", self.project / "new.json", code=1)
+        alias = self.base / "alias"
+        alias.symlink_to(self.project, target_is_directory=True)
+        self.command("index", "--export", alias / "new.json", code=1)
+        self.assertEqual(self.index.read_bytes(), original)
+        self.assertFalse((self.project / "new.json").exists())
+
+    def test_git_plumbing_preserves_metadata_and_never_invokes_helpers(self):
+        self.git("init", "-q")
+        self.write("README.md", "# Root\n")
+        self.write("payload/private.txt", "UNRELATED")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        fsmonitor = self.base / "fsmonitor"
+        fsmonitor.write_text(f"#!/bin/sh\ntouch '{self.base / 'ran-fsmonitor'}'\n")
+        fsmonitor.chmod(0o700)
+        self.git("config", "core.fsmonitor", str(fsmonitor))
+        self.git("config", "diff.external", f"touch {self.base / 'ran-diff'}")
+        self.write("README.md", "# Staged\n")
+        # Disable the fixture's canary while staging. The orient command has no such caller flags.
+        self.git("-c", "core.fsmonitor=false", "add", "README.md")
+        self.write("README.md", "# Working\n")
+        saved = snapshot(self.project)
+        result = self.export()
+        self.assertEqual(saved, snapshot(self.project))
+        git = result["observations"]["git"]
+        self.assertEqual(git["head"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(git["staged"], "changed")
+        self.assertEqual(git["admitted_sources"], "changed")
+        self.assertEqual(git["whole_worktree"], "unknown")
+        self.assertEqual(git["source_differences"][0]["path"], "README.md")
+        self.assertFalse(list(self.base.glob("ran-*")))
+
+    def test_budget_caps_and_result_limits(self):
+        for index in range(129):
+            self.write(f"docs/{index:03d}.md", "# Result\n")
+        result = self.export()
+        self.assertEqual(len(result["index"]["sources"]), 128)
+        self.assertIn("source_count_limit", self.codes(result))
+        self.assertEqual(len(self.retrieve("--query", "result")["results"]), 5)
+        self.assertEqual(len(self.retrieve("--query", "result", "--limit", 20)["results"]), 20)
+        self.retrieve("--limit", 21, code=1)
+        for index in range(18):
+            self.write(f"docs/{index:03d}.md", b"x" * (256 * 1024))
+        result = self.command()
+        self.assertEqual(sum(item["bytes"] for item in result["index"]["sources"]), 4 * 1024 * 1024)
+        self.assertIn("total_byte_limit", self.codes(result))
+        for index in range(4097):
+            (self.project / "docs" / f"payload-{index:04d}").touch()
+        incomplete = self.command()
+        self.assertIn("entry_limit", self.codes(incomplete))
+        self.assertFalse(incomplete["index"]["sources"])
+
+    def test_case_alias_and_forged_excluded_source(self):
+        self.write("README.md", "# Main\n")
+        self.write("private/README.md", "PRIVATE-CANARY")
+        result = self.export("--source", "readme.md")
+        self.assertIn("unsafe_entry", self.codes(result))
+        stable = result["index"]
+        source = stable["sources"][0]
+        source["path"] = "private/README.md"
+        stable["inventory_sha256"] = self.canonical_digest([{
+            "path": source["path"], "sha256": source["sha256"]}])
+        source["id"] = hashlib.sha256(source["path"].encode()).hexdigest()
+        result["observations"]["sources"][source["path"]] = result["observations"]["sources"].pop("README.md")
+        result["index_sha256"] = self.canonical_digest(stable)
+        self.index.write_text(json.dumps(result))
+        self.assertIn("excluded_path", self.codes(self.retrieve("--excerpt", "--source-id", source["id"], code=1)))
+
+    @staticmethod
+    def canonical_digest(value):
+        text = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n"
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_conflicting_structured_bindings_and_prose_are_distinct(self):
+        first = self.write("project-orientation.json", '{"version":"1.0"}')
+        second = self.write("alternative/project-orientation.json", '{"version":"2.0"}')
+        self.write("pyproject.toml", '[project]\nversion="3.0"\n')
+        self.write("docs/specs/contract.md", "# Contract\nVersion: 4.0\n")
+        binding = self.base / "bindings.json"
+        binding.write_text(json.dumps({p.relative_to(self.project).as_posix(): {
+            "category": "specification", "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+            for p in (first, second)}))
+        result = self.export("--source", "alternative/project-orientation.json", "--bindings", binding)
+        self.assertTrue({"conflicting_bound_declaration", "review_candidate_version"} <= self.codes(result))
+        candidates = [item for item in result["index"]["diagnostics"] if item["code"] == "review_candidate_version"]
+        self.assertEqual(candidates[0]["references"][0]["start_line"], 2)
+
+    def test_accepted_andes_prose_review_requires_exact_evidence(self):
+        paths = ("PRODUCT.md", "ARCHITECTURE.md", "docs/evidence/a2-4-security-correction.md",
+                 "docs/evidence/a2-5-acceptance.md", "docs/development-workflow.md")
+        for name in paths:
+            self.write(name, (REPO / name).read_bytes())
+        result = self.export()
+        findings = [item for item in result["index"]["diagnostics"]
+                    if item["code"] == "review_candidate_installer_status"]
+        self.assertEqual({item["references"][0]["path"] for item in findings}, set(paths[:2]))
+        self.assertTrue(any("unittest" in item["command"] for item in result["index"]["test_commands"]))
+        self.assertEqual(len(result["index"]["proposed_actions"]), len(findings))
+        self.write(paths[2], "Different bytes")
+        self.assertNotIn("review_candidate_installer_status", self.codes(self.command()))
+
+    def test_standalone_records_match_independent_context(self):
+        fixtures = {}
+        for name in ("contract", "attempt", "check", "assessment", "handoff"):
+            fixtures[name] = self.write(f"lab/records/l1-{name}.json",
+                                        (RECORDS / f"l1-{name}.json").read_bytes())
+        context = json.loads((RECORDS / "l1-caller-context.json").read_bytes())
+        current_source = {"kind": "snapshot", "snapshot_sha256": "a" * 64}
+        context["source"] = current_source
+        for name in ("attempt", "check", "handoff"):
+            record = json.loads(fixtures[name].read_bytes())
+            record["source"] = current_source
+            if name == "check":
+                record["attempt_sha256"] = context["checks"]["smoke"]["attempt_sha256"]
+            raw = json.dumps(record).encode()
+            fixtures[name].write_bytes(raw)
+            if name == "attempt":
+                context["checks"]["smoke"]["attempt_sha256"] = hashlib.sha256(raw).hexdigest()
+            if name == "check":
+                context["checks"]["smoke"]["receipt_sha256"] = hashlib.sha256(raw).hexdigest()
+            if name == "handoff":
+                context["handoff_approval"]["handoff_sha256"] = hashlib.sha256(raw).hexdigest()
+        control = self.base / "context.json"
+        control.write_text(json.dumps(context))
+        options = [option for path in fixtures.values()
+                   for option in ("--record", path.relative_to(self.project))]
+        opts = ("--project-id", PROJECT_ID, "--snapshot-sha256", "a" * 64, *options)
+        untrusted = self.command("index", *opts)
+        self.assertEqual(untrusted["index"]["lifecycle"]["contract_binding"], "unbound")
+        trusted = self.command("index", "--context", control, *opts)
+        lifecycle = trusted["index"]["lifecycle"]
+        self.assertEqual(lifecycle["contract_binding"], "bound")
+        self.assertEqual(lifecycle["source_binding"], "matched")
+        self.assertEqual(lifecycle["evidence_freshness"], "current")
+        self.assertEqual(lifecycle["actions"][0]["status"], "recommendation")
+        self.assertNotEqual(trusted["index_sha256"], current_source["snapshot_sha256"])
+        stale_handoff = json.loads(fixtures["handoff"].read_bytes())
+        stale_handoff["source"]["snapshot_sha256"] = "c" * 64
+        fixtures["handoff"].write_text(json.dumps(stale_handoff))
+        historic = json.loads(fixtures["check"].read_bytes())
+        historic.update(outcome="failed", source={"kind": "snapshot", "snapshot_sha256": "c" * 64})
+        self.write("lab/records/historic.json", json.dumps(historic))
+        scanned = self.command("index", "--context", control, *opts,
+                               "--record", "lab/records/historic.json")
+        found = scanned["index"]["lifecycle"]
+        self.assertEqual(found["evidence_freshness"], "current")
+        self.assertEqual(found["handoff_freshness"], "stale")
+        self.assertTrue(any(item.get("outcome") == "failed" and item["status"] == "historical"
+                            for item in found["records"]))
+        unidentified = self.command("index", "--context", control, "--project-id", PROJECT_ID, *options)
+        self.assertEqual(unidentified["index"]["lifecycle"]["source_binding"], "unknown")
+        self.assertNotEqual(unidentified["index"]["lifecycle"]["evidence_freshness"], "current")
+        context["inputs"]["fixture"] = "b" * 64
+        control.write_text(json.dumps(context))
+        mismatch = self.command("index", "--context", control, *opts)
+        self.assertIn("frozen_input_mismatch", self.codes(mismatch))
+        self.assertEqual(mismatch["index"]["lifecycle"]["contract_binding"], "bound")
+        self.assertNotEqual(mismatch["index"]["lifecycle"]["evidence_freshness"], "current")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,239 @@
+"""Bounded descriptor-relative access for A3.2 orientation."""
+from contextlib import ExitStack, contextmanager
+import errno
+from itertools import islice
+import os
+from pathlib import Path
+import secrets
+import stat
+import unicodedata
+
+from resolve_release import open_directory, open_regular
+
+MAX_DEPTH = 4
+MAX_ENTRIES = 4096
+MAX_SOURCES = 128
+MAX_SOURCE_BYTES = 256 * 1024
+MAX_TOTAL_BYTES = 4 * 1024 * 1024
+MAX_INDEX_BYTES = 16 * 1024 * 1024
+EXCLUDED = {
+    "private", "restricted", "controlled", "controlled-data", "controlled_data", "protected",
+    "protected-data", "protected_data", "protected-evaluation", "held-out", "heldout", "secrets",
+    "credentials", "data", "dataset", "datasets", "raw-data", "raw_data", "installer-state",
+    "installer_state", "skills", "node_modules", "vendor", "venv", "codex_home", "codex-home",
+}
+
+
+class Refusal(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def fold(name):
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def excluded(name):
+    name = fold(name)
+    stem = name.split(".", 1)[0]
+    return (name.startswith(".") or name in EXCLUDED or stem in EXCLUDED
+            or name.startswith(("private-", "private_", "controlled-", "controlled_", "credentials-"))
+            or name.endswith((".key", ".pem", ".p12", ".pfx")))
+
+
+def relative(path, *, scope=False):
+    if scope and path == ".":
+        return []
+    parts = path.split("/")
+    if (len(path) > 1024 or any(not part or part in {".", ".."} for part in parts)
+            or "\\" in path or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in path)):
+        raise Refusal("invalid_relative_path")
+    if any(excluded(part) for part in parts):
+        raise Refusal("excluded_path")
+    if len(parts) > MAX_DEPTH + (0 if scope else 1):
+        raise Refusal("depth_limit")
+    return parts
+
+
+def stamp(info):
+    return {
+        "device": info.st_dev, "inode": info.st_ino, "mode": info.st_mode,
+        "links": info.st_nlink, "size": info.st_size,
+        "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
+    }
+
+
+def stat_at(fd, name):
+    return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+
+def present(fd, name):
+    try:
+        stat_at(fd, name)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def bounded_names(fd, ceiling):
+    if ceiling < 0:
+        raise Refusal("entry_limit")
+    with os.scandir(fd) as entries:
+        names = [entry.name for entry in islice(entries, ceiling + 1)]
+    if len(names) > ceiling:
+        raise Refusal("entry_limit")
+    return sorted(names)
+
+
+def require_exact(names, name):
+    matches = [entry for entry in names if fold(entry) == fold(name)]
+    if matches and matches != [name]:
+        raise Refusal("unsafe_entry")
+    if not matches:
+        raise FileNotFoundError(errno.ENOENT, "missing entry")
+
+
+@contextmanager
+def descend(parent, name, *, same_device=True):
+    before = stat_at(parent, name)
+    if not stat.S_ISDIR(before.st_mode):
+        raise Refusal("unsafe_entry")
+    with open_directory(name, name, parent) as child:
+        actual = os.fstat(child)
+        if (not os.path.samestat(before, actual)
+                or same_device and actual.st_dev != os.fstat(parent).st_dev):
+            raise Refusal("unsafe_entry")
+        yield child
+        if not os.path.samestat(stat_at(parent, name), os.fstat(child)):
+            raise Refusal("entry_changed")
+
+
+@contextmanager
+def physical_directory(path, forbidden=()):
+    """Open an absolute path component by component and reject a forbidden ancestor."""
+    path = Path(path)
+    if ".." in path.parts or path.anchor != "/" or len(path.parts) > 64:
+        raise Refusal("unsafe_path")
+    with ExitStack() as stack:
+        directory = stack.enter_context(open_directory("/", "/"))
+        for name in path.parts[1:]:
+            require_exact(bounded_names(directory, MAX_ENTRIES), name)
+            directory = stack.enter_context(descend(directory, name, same_device=False))
+            if any(os.path.samestat(os.fstat(directory), item) for item in forbidden):
+                raise Refusal("inside_project")
+        yield directory
+
+
+def read_regular(parent, name, ceiling, limit_code):
+    before = stat_at(parent, name)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or before.st_dev != os.fstat(parent).st_dev):
+        raise Refusal("unsafe_entry")
+    if before.st_size > ceiling:
+        raise Refusal(limit_code)
+    with open_regular(parent, name, name) as stream:
+        opened = os.fstat(stream.fileno())
+        if stamp(opened) != stamp(before):
+            raise Refusal("entry_changed")
+        raw = stream.read(ceiling + 1)
+        if (stamp(os.fstat(stream.fileno())) != stamp(opened)
+                or stamp(stat_at(parent, name)) != stamp(opened) or len(raw) != opened.st_size):
+            raise Refusal("entry_changed")
+        if len(raw) > ceiling:
+            raise Refusal(limit_code)
+    return raw, stamp(opened)
+
+
+def external_read(path, project, ceiling):
+    path = Path(path).absolute()
+    with physical_directory(path.parent, (project,)) as directory:
+        require_exact(bounded_names(directory, MAX_ENTRIES), path.name)
+        return read_regular(directory, path.name, ceiling, "external_size_limit")[0]
+
+
+def export_new(path, project, raw):
+    path = Path(path).absolute()
+    with physical_directory(path.parent, (project,)) as directory:
+        names = bounded_names(directory, MAX_ENTRIES)
+        if any(fold(name) == fold(path.name) for name in names):
+            raise Refusal("export_exists")
+        if len(raw) > MAX_INDEX_BYTES:
+            raise Refusal("index_size_limit")
+        temporary = ".andes-orientation-" + secrets.token_hex(12)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
+        finally:
+            os.unlink(temporary, dir_fd=directory)
+
+
+def nested_repo(fd):
+    return any(present(fd, label) for label in (".git", ".hg", ".svn")) or all(
+        present(fd, name) for name in ("HEAD", "objects", "refs"))
+
+
+class Project:
+    def __init__(self, fd):
+        self.fd = fd
+        self.remaining = MAX_ENTRIES
+        self.listings = {}
+        self.directories = {}
+
+    def names(self, fd, path):
+        current = stamp(os.fstat(fd))
+        if path in self.listings:
+            if self.directories[path] != current:
+                raise Refusal("entry_changed")
+            return self.listings[path]
+        try:
+            names = bounded_names(fd, self.remaining)
+        except Refusal:
+            self.remaining = 0
+            raise
+        self.remaining -= len(names)
+        if stamp(os.fstat(fd)) != current:
+            raise Refusal("entry_changed")
+        self.listings[path] = names
+        self.directories[path] = current
+        return names
+
+    @contextmanager
+    def directory(self, parts):
+        with ExitStack() as stack:
+            fd = self.fd
+            for depth, name in enumerate(parts):
+                require_exact(self.names(fd, "/".join(parts[:depth]) or "."), name)
+                fd = stack.enter_context(descend(fd, name))
+                if nested_repo(fd):
+                    raise Refusal("nested_repository")
+            yield fd
+
+    def read(self, path, ceiling=MAX_SOURCE_BYTES, limit_code="source_size_limit"):
+        parts = relative(path)
+        with self.directory(parts[:-1]) as fd:
+            require_exact(self.names(fd, "/".join(parts[:-1]) or "."), parts[-1])
+            return read_regular(fd, parts[-1], ceiling, limit_code)
+
+    def directory_stamp(self, path):
+        with self.directory(relative(path, scope=True)) as fd:
+            return stamp(os.fstat(fd))
+
+    def target(self, path):
+        """Observe the entry type without opening or digesting a payload."""
+        parts = relative(path)
+        with self.directory(parts[:-1]) as fd:
+            require_exact(self.names(fd, "/".join(parts[:-1]) or "."), parts[-1])
+            info = stat_at(fd, parts[-1])
+            if stat.S_ISDIR(info.st_mode):
+                with descend(fd, parts[-1]) as child:
+                    if nested_repo(child):
+                        raise Refusal("nested_repository")
+                return "directory"
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                return "file"
+            raise Refusal("unsafe_entry")
