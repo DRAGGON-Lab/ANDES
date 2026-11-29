@@ -1,6 +1,6 @@
 # Task, evidence, and handoff contract v1
 
-A3.1 defines project-owned records and an offline verifier. Projects choose where to store and protect records. The CLI checks a named set of local inputs against a caller-supplied authority and observation context. Record validation does not establish that a claim is true, authenticate the caller, or enforce the permissions it describes. [A3.1](https://github.com/DRAGGON-Lab/ANDES/issues/20) · [Proposed ADR-008](decisions/ADR-008.md)
+A3.1 defines project-owned records and an offline verifier. Projects choose where to store and protect records. The CLI checks a named set of local inputs against a caller-supplied authority and observation context. Record validation does not establish that a claim is true, authenticate the caller, or enforce the permissions it describes. [A3.1](https://github.com/DRAGGON-Lab/ANDES/issues/20) · [Accepted ADR-008](decisions/ADR-008.md)
 
 ## Records and identity
 
