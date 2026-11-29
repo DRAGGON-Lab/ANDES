@@ -286,6 +286,23 @@ class OrientationTest(unittest.TestCase):
         bound = self.command()
         self.assertEqual([item["command"] for item in bound["index"]["test_commands"]], ["make clean"])
 
+    def test_omitted_test_metadata_does_not_establish_target_absence(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke"]}')
+        self.write("Makefile", b"x" * (256 * 1024 + 1))
+        value = self.command()
+        self.assertIn("source_size_limit", self.codes(value))
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+
+    def test_command_cap_preserves_presence_of_late_declared_targets(self):
+        self.write("project-orientation.json", '{"test_targets":["final-check","final-package-check"]}')
+        self.write("Makefile", "".join(f"test-{index}:\n" for index in range(128)) + "final-check:\n")
+        self.write("package.json", json.dumps({"scripts": {
+            **{f"test-{index}": "synthetic" for index in range(128)}, "final-package-check": "synthetic"}}))
+        value = self.command()
+        self.assertEqual(len(value["index"]["test_commands"]), 128)
+        self.assertNotIn("missing_test_target", self.codes(value))
+
     def test_entrypoint_freshness_follows_type_observation(self):
         self.write("README.md", "# Main\n")
         self.write("project-orientation.json", '{"entrypoints":{"run":"run.py"}}')

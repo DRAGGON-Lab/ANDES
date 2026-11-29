@@ -264,7 +264,7 @@ def build_index(args, root, fd):
     if not any(item["category"] in {"coordination", "evidence"} for item in applicable):
         report("missing_task_or_evidence_context", path=args.scope)
     authority_diagnostics(applicable, report)
-    commands = static_context(project, applicable, texts, report)
+    commands = static_context(project, applicable, texts, locations, report)
     if not commands:
         report("missing_test_commands", path=args.scope)
     proposals = andes_review(applicable, texts, report)

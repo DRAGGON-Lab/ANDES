@@ -10,6 +10,8 @@ from resolve_release import parse_json
 INSTRUCTIONS = {"AGENTS.md", "AGENT.md", "CONSTITUTION.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS"}
 METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini", "tox.ini",
             "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt", "uv.lock", "project-orientation.json"}
+TARGET_METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini",
+                   "tox.ini", "Cargo.toml", "go.mod", "CMakeLists.txt"}
 DOC_DIRS = {"doc", "docs", "documentation", "adr", "adrs", "decisions", "spec", "specs",
             "requirements", "design", "designs", "evidence"}
 TEXT_DOCS = {".md", ".rst", ".adoc", ".txt", ".markdown"}
@@ -200,11 +202,13 @@ def documented_commands(text):
             yield number, body
 
 
-def static_context(project, sources, texts, report):
+def static_context(project, sources, texts, locations, report):
     commands = []
     implementations = defaultdict(list)
     specifications = defaultdict(list)
-    targets = set()
+    available_declared_tests = set()
+    unavailable_targets = {scope for path, scope in locations.items()
+                           if path not in texts and PurePosixPath(path).name in TARGET_METADATA}
     omitted_commands = False
 
     for source in sources:
@@ -220,8 +224,10 @@ def static_context(project, sources, texts, report):
     def command(scope, text, ref, target=None, *, test_command=False):
         nonlocal omitted_commands
         if target:
-            targets.add((scope, target))
-            if not (test_command or TEST_TARGET.search(target) or (scope, target) in declared_tests):
+            key = (scope, target)
+            if key in declared_tests:
+                available_declared_tests.add(key)
+            if not (test_command or TEST_TARGET.search(target) or key in declared_tests):
                 return
         if len(commands) < MAX_FACTS:
             commands.append({"scope": scope, "command": text, "reference": ref,
@@ -247,15 +253,10 @@ def static_context(project, sources, texts, report):
         file = PurePosixPath(path)
         name = file.name
         if name in {"Makefile", "GNUmakefile"}:
-            count = 0
             for line, body in enumerate(text.split("\n"), 1):
                 target = MAKE_TARGET.match(body)
                 if target and TARGET_NAME.fullmatch(target[1]):
-                    if count == MAX_FACTS:
-                        report("test_target_limit", path=path)
-                        break
                     command(scope, "make " + target[1], reference(source, line), target[1])
-                    count += 1
             continue
         if file.suffix.lower() in {".md", ".markdown"}:
             for line, value in documented_commands(text):
@@ -267,11 +268,17 @@ def static_context(project, sources, texts, report):
                 if not isinstance(data, dict):
                     raise ValueError("invalid package metadata")
                 implementations[scope].append((data.get("version"), source))
-                for entry in sorted(mapping(data.get("scripts")))[:MAX_FACTS]:
-                    if TARGET_NAME.fullmatch(entry):
-                        command(scope, "npm run " + entry, reference(source, declaration_line(text, entry)), entry)
-                if len(mapping(data.get("scripts"))) > MAX_FACTS:
-                    report("test_target_limit", path=path)
+                if "scripts" in data and not isinstance(data["scripts"], dict):
+                    raise ValueError("invalid package scripts")
+                scripts = data.get("scripts", {})
+                available_declared_tests.update((scope, entry) for entry in scripts
+                                                if (scope, entry) in declared_tests)
+                command_names = sorted(entry for entry in scripts if TARGET_NAME.fullmatch(entry)
+                                       and (TEST_TARGET.search(entry) or (scope, entry) in declared_tests))
+                for entry in command_names[:MAX_FACTS]:
+                    command(scope, "npm run " + entry, reference(source, declaration_line(text, entry)), entry)
+                if len(command_names) > MAX_FACTS:
+                    report("test_command_limit", path=path)
                 if isinstance(data.get("main"), str):
                     verify_path(scope, [data["main"].removeprefix("./")], "file",
                                 reference(source, declaration_line(text, "main")), "missing_entrypoint")
@@ -306,6 +313,8 @@ def static_context(project, sources, texts, report):
                 }[name]
                 command(scope, cmd, reference(source, 1), target, test_command=True)
         except (ValueError, RecursionError):
+            if name in TARGET_METADATA:
+                unavailable_targets.add(scope)
             report("invalid_static_metadata", path=path)
 
     for scope, specs in sorted(specifications.items()):
@@ -320,8 +329,9 @@ def static_context(project, sources, texts, report):
                     declared[f"entrypoint.{name}"].append((target, ref(name) if declaration_line(
                         texts[source["path"]], name) else ref("entrypoints")))
             for target in sorted(set(spec.get("test_targets", []))):
-                if (scope, target) not in targets:
-                    report("missing_test_target", target=target, references=[ref("test_targets")])
+                if (scope, target) not in available_declared_tests:
+                    code = "target_observation_unavailable" if scope in unavailable_targets else "missing_test_target"
+                    report(code, target=target, references=[ref("test_targets")])
             if spec.get("version"):
                 if source["category"] == "specification" and source["authority"]["status"] == "trusted":
                     declared["version"].append((spec["version"], ref("version")))
