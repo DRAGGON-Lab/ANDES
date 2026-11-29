@@ -325,6 +325,22 @@ class OrientationTest(unittest.TestCase):
                 makefile.chmod(0)
                 self.addCleanup(makefile.chmod, 0o600)
 
+    def test_refused_recursive_entry_keeps_targets_unobservable_regardless_of_suffix(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke"]}')
+        docs = self.project / "docs"
+        docs.mkdir()
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "Makefile").write_text("smoke:\n")
+        (docs / "reference.md").symlink_to(outside, target_is_directory=True)
+        before = snapshot(self.project)
+        value = self.command()
+        self.assertIn("unsafe_entry", self.codes(value))
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+        self.assertFalse(value["index"]["test_commands"])
+        self.assertEqual(snapshot(self.project), before)
+
     def test_discovery_entry_limit_does_not_prove_target_absence(self):
         self.write("project-orientation.json", '{"test_targets":["smoke"]}')
         makefile = self.write("docs/Makefile", "smoke:\n")

@@ -132,9 +132,8 @@ def discover(project, scope, report):
                 code = path_error(error, "unreadable_source")
                 if conventional(name) or folded_directory(name) or code == "nested_repository" or recursive:
                     report(code, path=locator)
-                if name in TARGET_METADATA or code != "nested_repository" and (
-                    folded_directory(name) or recursive and not conventional(name)
-                ):
+                searchable_directory = recursive or folded_directory(name)
+                if name in TARGET_METADATA or searchable_directory and code != "nested_repository":
                     incomplete.add(owner)
                 continue
             if kind == "directory" and name in TARGET_METADATA:
