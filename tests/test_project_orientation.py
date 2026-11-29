@@ -181,18 +181,25 @@ class OrientationTest(unittest.TestCase):
         self.assertEqual(self.index.read_bytes(), original)
         self.assertFalse((self.project / "new.json").exists())
 
-    def test_secret_and_credential_locations_are_excluded_from_explicit_access(self):
+    def test_restricted_location_variants_are_excluded_from_explicit_access(self):
         self.write("README.md", "# Public\n")
         restricted = ("secret", "credential", "secret-notes", "credential_store",
-                      "secrets-store", "credentials_data")
+                      "secrets-store", "credentials_data", "restricted-data", "protected-results",
+                      "restricted_exports", "protected Results", "held-out-evaluation",
+                      "dataset-local", "raw_data-backup", "installer-state-old")
+        public = self.write("secretary/README.md", "# Public team notes\n")
+        public_path = public.relative_to(self.project).as_posix()
         paths = []
         for name in restricted:
             path = f"{name}/README.md"
             self.write(path, "PRIVATE-CANARY")
             paths.append(path)
         before = snapshot(self.project)
-        packet = self.export(*(arg for path in paths for arg in ("--source", path)))
-        self.assertEqual([item["path"] for item in packet["index"]["sources"]], ["README.md"])
+        packet = self.export("--source", public_path,
+                             *(arg for path in paths for arg in ("--source", path)))
+        self.assertEqual([item["path"] for item in packet["index"]["sources"]], ["README.md", public_path])
+        public_source = next(item for item in packet["index"]["sources"] if item["path"] == public_path)
+        self.assertEqual(self.retrieve("--source-id", public_source["id"], "--excerpt")["status"], "current")
         self.assertNotIn("PRIVATE-CANARY", json.dumps(packet))
         for name in restricted:
             with self.subTest(scope=name):

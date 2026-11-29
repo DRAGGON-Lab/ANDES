@@ -176,6 +176,8 @@ limited to 16 MiB. Source reads reject symbolic links, path aliases, hard
 links, filesystem crossings, nested repositories, unsupported entries and
 observable changes during reads. Hidden paths, installer state, skills, and
 conventional private, controlled, data and credential locations are outside
-discovery, including explicit source locators. Operators should use separate
+discovery, including explicit source locators. Reserved sensitive location names
+also exclude variants with a hyphen, underscore, or space after the name.
+Operators should use separate
 controlled locations for restricted material with project-specific names.
 Read-only access can update access times under host filesystem policy.
