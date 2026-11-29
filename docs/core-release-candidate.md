@@ -1,6 +1,6 @@
 # ANDES core release candidate quickstart
 
-The local `andes@0.1.0` candidate packages the real core from main commit `d494b312cdf30f7ab01a912bd2a3541f5c4fbccc`. Its artifact bytes are pinned by the external manifest digest in the [validation packet](evidence/a2-5.md). Human acceptance of that exact digest is pending.
+The local `andes@0.1.0` candidate packages the real core from main commit `d494b312cdf30f7ab01a912bd2a3541f5c4fbccc`. Its artifact bytes are pinned by the external manifest digest in the [validation packet](evidence/a2-5.md). The maintainer [accepted that exact artifact](evidence/a2-5-acceptance.md). Tagging and artifact publication require separate approval.
 
 ## Requirements
 

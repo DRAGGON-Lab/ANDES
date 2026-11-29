@@ -4,7 +4,7 @@
 
 ANDES is DRAGGON Lab's framework for rigorous AI-assisted software engineering, scientific research and researcher development. It connects reusable methods, deterministic tools, auditable evidence and accountable human review.
 
-**Status:** the [A1 foundation epic](https://github.com/DRAGGON-Lab/ANDES/issues/4) and prerequisite [A2.1 compatibility spike](https://github.com/DRAGGON-Lab/ANDES/issues/3) are accepted and closed at reviewed main `0f28ee50709354b255e39b325a37b8ce33ccc219`. [Hosted Foundation checks passed](https://github.com/DRAGGON-Lab/ANDES/actions/runs/46088248359). A2.4 adds an accepted project-local installer. A2.5 supplies a local pinned core candidate for maintainer review. [Candidate quickstart](docs/core-release-candidate.md)
+**Status:** the [A1 foundation epic](https://github.com/DRAGGON-Lab/ANDES/issues/4) and prerequisite [A2.1 compatibility spike](https://github.com/DRAGGON-Lab/ANDES/issues/3) are accepted and closed at reviewed main `0f28ee50709354b255e39b325a37b8ce33ccc219`. [Hosted Foundation checks passed](https://github.com/DRAGGON-Lab/ANDES/actions/runs/46088248359). A2.4 adds an accepted project-local installer. The exact pinned A2.5 core candidate is [maintainer accepted](docs/evidence/a2-5-acceptance.md). [Candidate quickstart](docs/core-release-candidate.md)
 
 ## Implemented foundation
 
@@ -40,7 +40,7 @@ Native probes are separate manual macOS fixtures, not ordinary Linux CI or insta
 
 The A2.5 evidence covers pinned local installation, native discovery, explicit skill input assembly, upgrade, rollback, recovery, and uninstall on macOS ARM64 with Codex CLI 0.172.0. Native implicit routing, successful inference, automatic reference following, role execution, and additional native targets remain unverified. [Candidate evidence](docs/evidence/a2-5.md)
 
-Published distribution, domain/scientific and HPC profiles, Neruda integration, mission coordination, Arena and Dreaming remain planned capabilities under separate tasks and gates. The [A2.2 resolver](docs/release-contract.md) verifies a pinned local snapshot. Stable release approval is pending. ANDES remains independent of ECx, and [Neruda](https://github.com/DRAGGON-Lab/Neruda) remains separately versioned.
+Published distribution, domain/scientific and HPC profiles, Neruda integration, mission coordination, Arena and Dreaming remain planned capabilities under separate tasks and gates. The [A2.2 resolver](docs/release-contract.md) verifies a pinned local snapshot. Tagging and artifact publication require separate approval. ANDES remains independent of ECx, and [Neruda](https://github.com/DRAGGON-Lab/Neruda) remains separately versioned.
 
 ## Start here
 
