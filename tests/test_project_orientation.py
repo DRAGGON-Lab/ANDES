@@ -456,6 +456,22 @@ class OrientationTest(unittest.TestCase):
         result = self.command()
         self.assertEqual([item["command"] for item in result["index"]["test_commands"]], ["python -m pytest"])
 
+    def test_malformed_implementation_versions_have_an_incomplete_observation(self):
+        self.write("project-orientation.json", '{"version":"1.0.0"}')
+        cases = (("pyproject.toml", 'project = "unexpected"'),
+                 ("pyproject.toml", '[project]\nversion = 3'),
+                 ("pyproject.toml", '[project]\nversion = " "'),
+                 ("package.json", '{"version":3}'))
+        for name, contents in cases:
+            with self.subTest(name=name, contents=contents):
+                source = self.write(name, contents)
+                value = self.command()
+                self.assertIn("invalid_static_metadata", self.codes(value))
+                self.assertNotIn("version_mismatch", self.codes(value))
+            source.unlink()
+        self.write("pyproject.toml", '[project]\nversion = "2.0.0"')
+        self.assertIn("version_mismatch", self.codes(self.command()))
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")

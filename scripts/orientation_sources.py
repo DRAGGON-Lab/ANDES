@@ -170,8 +170,13 @@ def safe_target(project, scope, path):
     return project.target(full)
 
 
-def mapping(value):
-    return value if isinstance(value, dict) else {}
+def observed_version(metadata):
+    if "version" not in metadata:
+        return None
+    value = metadata["version"]
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError("expected a version string")
+    return value
 
 
 def optional_table(table, name):
@@ -311,7 +316,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
                 data = parse_json(text.encode(), "package metadata")
                 if not isinstance(data, dict):
                     raise ValueError("invalid package metadata")
-                implementations[scope].append((data.get("version"), source))
+                implementations[scope].append((observed_version(data), source))
                 if "scripts" in data and not isinstance(data["scripts"], dict):
                     raise ValueError("invalid package scripts")
                 scripts = data.get("scripts", {})
@@ -344,8 +349,8 @@ def static_context(project, sources, texts, locations, incomplete, report):
                                 reference(source, declaration_line(text, "main")), "missing_entrypoint")
             elif name == "pyproject.toml":
                 data = tomllib.loads(text)
-                meta = mapping(data.get("project"))
-                implementations[scope].append((meta.get("version"), source))
+                meta = optional_table(data, "project") or {}
+                implementations[scope].append((observed_version(meta), source))
                 tools = optional_table(data, "tool") or {}
                 pytest = optional_table(tools, "pytest") or {}
                 options = optional_table(pytest, "ini_options")
@@ -361,7 +366,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
                         verify_path(scope, [target], "directory", ref, "missing_test_target")
                     if len(testpaths) > MAX_FACTS:
                         report("test_target_limit", path=path)
-                scripts = mapping(meta.get("scripts"))
+                scripts = optional_table(meta, "scripts") or {}
                 for entry, target in sorted(scripts.items())[:MAX_FACTS]:
                     if isinstance(target, str) and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[\w.]+", target):
                         module = target.split(":", 1)[0].replace(".", "/")
