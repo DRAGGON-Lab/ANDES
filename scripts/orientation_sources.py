@@ -167,6 +167,15 @@ def mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+def optional_table(table, name):
+    if name not in table:
+        return None
+    value = table[name]
+    if not isinstance(value, dict):
+        raise ValueError("expected a configuration table")
+    return value
+
+
 def spec_facts(text):
     values = parse_json(text.encode(), "orientation specification")
     if (not isinstance(values, dict) or values.keys() - {"version", "entrypoints", "test_targets"}
@@ -303,16 +312,21 @@ def static_context(project, sources, texts, locations, incomplete, report):
                 data = tomllib.loads(text)
                 meta = mapping(data.get("project"))
                 implementations[scope].append((meta.get("version"), source))
-                pytest = mapping(mapping(mapping(data.get("tool")).get("pytest")).get("ini_options"))
-                if pytest:
+                tools = optional_table(data, "tool") or {}
+                pytest = optional_table(tools, "pytest") or {}
+                options = optional_table(pytest, "ini_options")
+                if options is not None:
+                    testpaths = options.get("testpaths", [])
+                    if not isinstance(testpaths, list) or any(
+                        not isinstance(path, str) or not path.strip() for path in testpaths
+                    ):
+                        raise ValueError("expected a list of test paths")
                     ref = reference(source, declaration_line(text, "testpaths"))
                     command(scope, "python -m pytest", ref, "pytest")
-                    testpaths = pytest.get("testpaths", [])
-                    if isinstance(testpaths, list):
-                        for target in testpaths[:MAX_FACTS]:
-                            verify_path(scope, [target], "directory", ref, "missing_test_target")
-                        if len(testpaths) > MAX_FACTS:
-                            report("test_target_limit", path=path)
+                    for target in testpaths[:MAX_FACTS]:
+                        verify_path(scope, [target], "directory", ref, "missing_test_target")
+                    if len(testpaths) > MAX_FACTS:
+                        report("test_target_limit", path=path)
                 scripts = mapping(meta.get("scripts"))
                 for entry, target in sorted(scripts.items())[:MAX_FACTS]:
                     if isinstance(target, str) and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[\w.]+", target):

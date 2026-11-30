@@ -395,6 +395,24 @@ class OrientationTest(unittest.TestCase):
                                ("missing_test_target", {"absent"})):
             self.assertEqual({item["target"] for item in index["diagnostics"] if item["code"] == code}, expected)
 
+    def test_malformed_pytest_configuration_cannot_establish_availability_or_absence(self):
+        self.write("project-orientation.json", '{"test_targets":["pytest"]}')
+        cases = ('tool = "unexpected"', '[tool]\npytest = []',
+                 '[tool.pytest]\nini_options = "unexpected"',
+                 '[tool.pytest.ini_options]\ntestpaths = [1]')
+        for config in cases:
+            with self.subTest(config=config):
+                self.write("pyproject.toml", config + "\n")
+                value = self.command()
+                self.assertIn("invalid_static_metadata", self.codes(value))
+                self.assertIn("target_observation_unavailable", self.codes(value))
+                self.assertNotIn("missing_test_target", self.codes(value))
+                self.assertFalse(value["index"]["test_commands"])
+        self.write("pyproject.toml", '[tool.pytest.ini_options]\n')
+        value = self.command()
+        self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["python -m pytest"])
+        self.assertNotIn("missing_test_target", self.codes(value))
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")
