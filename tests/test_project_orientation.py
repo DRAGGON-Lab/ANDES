@@ -532,6 +532,17 @@ class OrientationTest(unittest.TestCase):
         self.assertNotIn("missing_test_target", self.codes(value))
         self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["make test"])
 
+    def test_make_blocks_and_target_specific_variables_do_not_establish_targets(self):
+        self.write("project-orientation.json", '{"test_targets":["check","verify","lint","smoke"]}')
+        self.write("Makefile", "define STAGED\ncheck:\nendef\n"
+                   "ifeq (left,right)\nverify:\nendif\n"
+                   "lint: FLAGS := -q\nsmoke: ; @FLAG=1 true\n")
+        value = self.command()["index"]
+        self.assertEqual([item["command"] for item in value["test_commands"]], ["make smoke"])
+        self.assertEqual({item["target"] for item in value["diagnostics"]
+                          if item["code"] == "target_observation_unavailable"}, {"check", "verify", "lint"})
+        self.assertNotIn("missing_test_target", self.codes({"index": value}))
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")

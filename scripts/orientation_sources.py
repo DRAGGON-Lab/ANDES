@@ -27,8 +27,10 @@ ADR = re.compile(r"(?:adr[-_.]?\d+.*|decision[-_.].+)\.(?:md|rst|adoc|txt)", re.
 TITLE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 MAKE_TARGET = re.compile(r"^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*&?::?(?![:=])")
-MAKE_ASSIGNMENT = re.compile(r"^[^:=]+(?::{1,3}|[+?!])?=")
-MAKE_DYNAMIC = re.compile(r"^(?:-?include|sinclude|define)\b|[:$]")
+MAKE_ASSIGNMENT = re.compile(r"^(?:(?:override|private|export)[ \t]+)*[A-Za-z0-9_.-]+[ \t]*(?::{1,3}|[+?!])?=")
+MAKE_DEFINE = re.compile(r"^(?:(?:override|private|export)[ \t]+)*define\b")
+MAKE_CONDITIONAL = re.compile(r"^(?:ifeq|ifneq|ifdef|ifndef)\b")
+MAKE_DYNAMIC = re.compile(r"^(?:-?include|sinclude|else|endif|endef)\b|[:$]")
 TARGET_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9:._-]{0,79}")
 DOC_COMMAND = re.compile(
     r"(?:\.venv/bin/)?python(?:3)? (?:-B )?-m (?:unittest|pytest)(?: |$)|"
@@ -257,6 +259,36 @@ def documented_commands(text):
             yield number, body
 
 
+def make_rules(text):
+    """Yield literal rules and mark bodies that require Make interpretation."""
+    blocks = []
+    continued = False
+    for line, body in enumerate(text.split("\n"), 1):
+        if body.startswith("\t"):
+            continue
+        statement = body.partition("#")[0].strip()
+        was_continued, continued = continued, statement.endswith("\\")
+        if was_continued or continued:
+            yield line, None
+            continue
+        if MAKE_DEFINE.match(statement):
+            blocks.append("endef")
+            yield line, None
+        elif MAKE_CONDITIONAL.match(statement) and (not blocks or blocks[-1] != "endef"):
+            blocks.append("endif")
+            yield line, None
+        elif blocks:
+            if statement == blocks[-1]:
+                blocks.pop()
+        elif not MAKE_ASSIGNMENT.match(statement):
+            rule = MAKE_TARGET.match(statement)
+            if rule:
+                if not MAKE_ASSIGNMENT.match(statement[rule.end():].lstrip()):
+                    yield line, rule[1].split()
+            elif MAKE_DYNAMIC.search(statement):
+                yield line, None
+
+
 def static_context(project, sources, texts, locations, incomplete, report):
     commands = []
     implementations = defaultdict(list)
@@ -312,22 +344,13 @@ def static_context(project, sources, texts, locations, incomplete, report):
         name = file.name
         if name in {"Makefile", "GNUmakefile"}:
             first_unparsed = None
-            continued = False
-            for line, body in enumerate(text.split("\n"), 1):
-                statement = body.partition("#")[0].strip()
-                continuation = statement.endswith("\\")
-                if not body.startswith("\t"):
-                    if continued or continuation:
-                        first_unparsed = first_unparsed or line
-                    elif not MAKE_ASSIGNMENT.match(statement):
-                        rule = MAKE_TARGET.match(statement)
-                        if rule:
-                            for target in rule[1].split():
-                                if TARGET_NAME.fullmatch(target):
-                                    command(scope, "make " + target, reference(source, line), target)
-                        elif MAKE_DYNAMIC.search(statement):
-                            first_unparsed = first_unparsed or line
-                continued = continuation and not body.startswith("\t")
+            for line, targets in make_rules(text):
+                if targets is None:
+                    first_unparsed = first_unparsed or line
+                    continue
+                for target in targets:
+                    if TARGET_NAME.fullmatch(target):
+                        command(scope, "make " + target, reference(source, line), target)
             if first_unparsed is not None:
                 unavailable_scopes.add(scope)
                 report("unsupported_target_metadata", path=path, references=[reference(source, first_unparsed)])
