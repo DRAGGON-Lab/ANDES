@@ -325,6 +325,7 @@ def selected_makefiles(locations):
 def static_context(project, sources, texts, locations, incomplete, refused_makefiles, report):
     commands = []
     implementations = defaultdict(list)
+    dynamic_versions = defaultdict(list)
     specifications = defaultdict(list)
     available_declared_tests = set()
     candidates = locations | refused_makefiles
@@ -442,7 +443,15 @@ def static_context(project, sources, texts, locations, incomplete, refused_makef
             elif name == "pyproject.toml":
                 data = tomllib.loads(text)
                 meta = optional_table(data, "project") or {}
-                implementations[scope].append((version_value(meta), source))
+                dynamic = meta.get("dynamic", [])
+                if not isinstance(dynamic, list) or any(not isinstance(field, str) for field in dynamic):
+                    raise ValueError("expected a list of dynamic project fields")
+                if "version" in dynamic:
+                    if "version" in meta:
+                        raise ValueError("version is both static and dynamic")
+                    dynamic_versions[scope].append(reference(source, declaration_line(text, "dynamic")))
+                else:
+                    implementations[scope].append((version_value(meta), source))
                 tools = optional_table(data, "tool") or {}
                 pytest = optional_table(tools, "pytest") or {}
                 options = optional_table(pytest, "ini_options")
@@ -505,6 +514,8 @@ def static_context(project, sources, texts, locations, incomplete, refused_makef
             if "version" in spec:
                 if source["category"] == "specification" and source["authority"]["status"] == "trusted":
                     declared["version"].append((spec["version"], ref("version")))
+                for metadata_ref in dynamic_versions[scope]:
+                    report("version_observation_unavailable", references=[ref("version"), metadata_ref])
                 for observed, metadata in implementations[scope]:
                     if isinstance(observed, str) and observed != spec["version"]:
                         report("version_mismatch", references=[

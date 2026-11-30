@@ -124,7 +124,13 @@ nonblank, NUL-free `version` string, an `entrypoints` map from names to relative
 file paths, and a
 `test_targets` list of literal target names. The index checks entry types,
 recognized static target declarations and version equality. Matching rules
-are lexical and bounded. `missing_test_target` records absence within the
+are lexical and bounded. If `pyproject.toml` lists `version` in
+`[project].dynamic`, a specified version receives
+`version_observation_unavailable` with references to both declarations. The
+build backend is outside the static check.
+[Python project metadata](https://packaging.python.org/en/latest/specifications/pyproject-toml/#dynamic)
+
+`missing_test_target` records absence within the
 supported inspection for a scope. `target_observation_unavailable` records
 an unresolved target when a path refusal, discovery limit, or invalid input
 leaves the inspection incomplete. A valid inspected declaration establishes

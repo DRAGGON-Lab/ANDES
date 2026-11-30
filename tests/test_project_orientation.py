@@ -530,6 +530,35 @@ class OrientationTest(unittest.TestCase):
         self.write("pyproject.toml", '[project]\nversion = "2.0.0"')
         self.assertIn("version_mismatch", self.codes(self.command()))
 
+    def test_dynamic_python_version_is_unavailable_for_a_declared_version(self):
+        spec = self.write("bench/project-orientation.json", '{"version":"1.0.0"}')
+        pyproject = self.write("bench/pyproject.toml", '[project]\nname = "example"\ndynamic = ["version"]\n'
+                               '[tool.pytest.ini_options]\n')
+        before = snapshot(self.project)
+        value = self.command("index", "--scope", "bench")
+        pending = [item for item in value["index"]["diagnostics"]
+                   if item["code"] == "version_observation_unavailable"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual([(item["path"], item["start_line"]) for item in pending[0]["references"]],
+                         [("bench/project-orientation.json", 1), ("bench/pyproject.toml", 3)])
+        self.assertNotIn("version_mismatch", self.codes(value))
+        self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["python -m pytest"])
+        self.assertEqual(snapshot(self.project), before)
+
+        spec.write_text("{}")
+        self.assertNotIn("version_observation_unavailable", self.codes(self.command("index", "--scope", "bench")))
+        spec.write_text('{"version":"1.0.0"}')
+        for contents, code in (('dynamic = "version"', "invalid_static_metadata"),
+                               ('dynamic = ["version"]\nversion = "2.0.0"', "invalid_static_metadata"),
+                               ('dynamic = ["readme"]\nversion = "2.0.0"', "version_mismatch")):
+            with self.subTest(contents=contents):
+                pyproject.write_text('[project]\nname = "example"\n' + contents + '\n')
+                codes = self.codes(self.command("index", "--scope", "bench"))
+                self.assertIn(code, codes)
+                self.assertNotIn("version_observation_unavailable", codes)
+                if code == "invalid_static_metadata":
+                    self.assertNotIn("version_mismatch", codes)
+
     def test_default_makefile_names_and_precedence_in_a_component(self):
         self.write("bench/project-orientation.json", '{"test_targets":["smoke","check"]}')
         self.write("bench/makefile", "smoke:\n")
