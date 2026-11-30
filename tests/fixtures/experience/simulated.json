@@ -1,0 +1,51 @@
+{
+  "access": "public",
+  "collector": {
+    "id": "059863b5-44b8-4091-8cc1-0154bbbaa612",
+    "version": "1.0.0"
+  },
+  "consent_ref": "0efd40d4-84c0-44ab-a5c8-65a46ecf45f1",
+  "data": {
+    "simulated": {
+      "measurement": {
+        "value": 0
+      },
+      "metric": "input_tokens",
+      "scope": {
+        "id": "ae417411-0fcf-44f5-9a8b-ca6b7b656e0e",
+        "kind": "turn"
+      },
+      "semantics": "incremental",
+      "unit": "tokens"
+    }
+  },
+  "dataset": "synthetic",
+  "event_id": "bf8b507f-b819-4af8-8bf5-7021267a22ed",
+  "event_type": "resource_sample",
+  "observation_time": {
+    "unknown": "not_applicable"
+  },
+  "policy_sha256": "3e9a4ff0511e2bf8c81ffe4cff76b7f6a6b642521376fa7a80583cef4fb4736a",
+  "project_id": "8afa332d-83c9-4080-8fe7-8570a059ebb1",
+  "provenance": "simulated",
+  "recorded_at": "2026-11-30T12:00:00Z",
+  "retention_until": "2026-12-02T00:00:00Z",
+  "schema_version": "1.0.0",
+  "session_id": "dba67775-01d4-40b5-aa0e-b9a99056f08d",
+  "source": {
+    "kind": "unknown",
+    "reason": "not_observed"
+  },
+  "state": {
+    "kind": "child",
+    "parent": {
+      "project_id": "8afa332d-83c9-4080-8fe7-8570a059ebb1",
+      "state_id": "9bea56f6-fa14-4eda-87d8-0f985acd56c3"
+    },
+    "state_id": "8e5357dd-a9dd-4744-83bf-66a86a972d47"
+  },
+  "task": {
+    "kind": "unlinked"
+  },
+  "turn_id": "ae417411-0fcf-44f5-9a8b-ca6b7b656e0e"
+}
