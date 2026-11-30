@@ -568,6 +568,19 @@ class OrientationTest(unittest.TestCase):
         self.assertNotIn("missing_test_target", self.codes(value))
         self.assertFalse(value["index"]["test_commands"])
 
+    def test_make_phony_only_targets_and_dynamic_prerequisites(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke","verify"]}')
+        makefile = self.write("Makefile", ".PHONY: smoke verify\nverify:\n")
+        value = self.command()
+        self.assertEqual([item["command"] for item in value["index"]["test_commands"]],
+                         ["make smoke", "make verify"])
+        self.assertNotIn("missing_test_target", self.codes(value))
+        makefile.write_text(".PHONY: $(CHECKS)\nverify:\n")
+        value = self.command()
+        self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["make verify"])
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+
     def test_literal_multi_target_make_rules_preserve_each_target(self):
         self.write("project-orientation.json", json.dumps({
             "test_targets": ["check", "smoke", "verify", "absent"]}))

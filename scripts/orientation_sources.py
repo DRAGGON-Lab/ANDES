@@ -287,8 +287,17 @@ def make_rules(text):
         elif not MAKE_ASSIGNMENT.match(statement):
             rule = MAKE_TARGET.match(statement)
             if rule:
-                if not MAKE_ASSIGNMENT.match(statement[rule.end():].lstrip()):
-                    yield line, rule[1].split()
+                suffix = statement[rule.end():].lstrip()
+                if MAKE_ASSIGNMENT.match(suffix):
+                    continue
+                targets = rule[1].split()
+                if ".PHONY" in targets:
+                    names = suffix.partition(";")[0].split()
+                    if all(TARGET_NAME.fullmatch(name) for name in names):
+                        targets.extend(names)
+                    else:
+                        yield line, None
+                yield line, targets
             elif MAKE_DYNAMIC.search(statement):
                 yield line, None
 
@@ -369,12 +378,14 @@ def static_context(project, sources, texts, locations, incomplete, refused_makef
             if path not in makefiles:
                 continue
             first_unparsed = None
+            seen_targets = set()
             for line, targets in make_rules(text):
                 if targets is None:
                     first_unparsed = first_unparsed or line
                     continue
                 for target in targets:
-                    if TARGET_NAME.fullmatch(target):
+                    if target not in seen_targets and TARGET_NAME.fullmatch(target):
+                        seen_targets.add(target)
                         command(scope, "make " + target, reference(source, line), target)
             if first_unparsed is not None:
                 unavailable_scopes.add(scope)

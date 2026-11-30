@@ -41,8 +41,9 @@ scripts, and from recognized tool configuration such as pytest settings.
 Make metadata follows the default filename order within each directory.
 `GNUmakefile` takes precedence over `makefile`, which takes precedence over
 `Makefile`. If the preferred file is refused, target availability remains
-unobservable for unresolved targets. Literal Make rules can declare several
-targets on one line. Includes, macro
+unobservable for unresolved targets. The reader observes literal targets in
+ordinary rules and `.PHONY` declarations, including multiple targets per line.
+Includes, macro
 bodies, conditionals, custom recipe prefixes and unsupported rule shapes can leave unresolved
 targets unobservable.
 These commands are candidates for inspection.
