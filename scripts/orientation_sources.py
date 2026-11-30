@@ -449,7 +449,7 @@ def static_context(project, sources, texts, locations, incomplete, refused_makef
                 if "version" in dynamic:
                     if "version" in meta:
                         raise ValueError("version is both static and dynamic")
-                    dynamic_versions[scope].append(reference(source, declaration_line(text, "dynamic")))
+                    dynamic_versions[scope].append(reference(source))
                 else:
                     implementations[scope].append((version_value(meta), source))
                 tools = optional_table(data, "tool") or {}

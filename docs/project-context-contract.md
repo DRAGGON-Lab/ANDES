@@ -126,8 +126,8 @@ file paths, and a
 recognized static target declarations and version equality. Matching rules
 are lexical and bounded. If `pyproject.toml` lists `version` in
 `[project].dynamic`, a specified version receives
-`version_observation_unavailable` with references to both declarations. The
-build backend is outside the static check.
+`version_observation_unavailable` with references to the specification and
+the implementation manifest. The build backend is outside the static check.
 [Python project metadata](https://packaging.python.org/en/latest/specifications/pyproject-toml/#dynamic)
 
 `missing_test_target` records absence within the

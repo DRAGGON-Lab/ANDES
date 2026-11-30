@@ -532,15 +532,17 @@ class OrientationTest(unittest.TestCase):
 
     def test_dynamic_python_version_is_unavailable_for_a_declared_version(self):
         spec = self.write("bench/project-orientation.json", '{"version":"1.0.0"}')
-        pyproject = self.write("bench/pyproject.toml", '[project]\nname = "example"\ndynamic = ["version"]\n'
+        pyproject = self.write("bench/pyproject.toml", '[tool.other]\ndynamic = ["unrelated"]\n'
+                               '[project]\nname = "example"\ndynamic = ["version"]\n'
                                '[tool.pytest.ini_options]\n')
         before = snapshot(self.project)
         value = self.command("index", "--scope", "bench")
         pending = [item for item in value["index"]["diagnostics"]
                    if item["code"] == "version_observation_unavailable"]
         self.assertEqual(len(pending), 1)
-        self.assertEqual([(item["path"], item["start_line"]) for item in pending[0]["references"]],
-                         [("bench/project-orientation.json", 1), ("bench/pyproject.toml", 3)])
+        self.assertEqual([(item["path"], item["start_line"], item["end_line"])
+                          for item in pending[0]["references"]],
+                         [("bench/project-orientation.json", 1, 1), ("bench/pyproject.toml", 1, 6)])
         self.assertNotIn("version_mismatch", self.codes(value))
         self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["python -m pytest"])
         self.assertEqual(snapshot(self.project), before)
