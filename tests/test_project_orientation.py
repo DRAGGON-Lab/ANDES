@@ -543,6 +543,20 @@ class OrientationTest(unittest.TestCase):
                           if item["code"] == "target_observation_unavailable"}, {"check", "verify", "lint"})
         self.assertNotIn("missing_test_target", self.codes({"index": value}))
 
+    def test_make_directive_like_names_and_custom_recipe_prefix(self):
+        self.write("project-orientation.json", '{"test_targets":["define-test","check"]}')
+        makefile = self.write("Makefile", "define-test:\ncheck:\n")
+        with self.subTest("directive-like name"):
+            ordinary = self.command()["index"]
+            self.assertEqual([item["command"] for item in ordinary["test_commands"]],
+                             ["make define-test", "make check"])
+        with self.subTest("custom recipe prefix"):
+            makefile.write_text("lint:\n.RECIPEPREFIX := c\nsmoke:\ncheck:\n")
+            custom = self.command()
+            self.assertEqual([item["command"] for item in custom["index"]["test_commands"]], ["make lint"])
+            self.assertIn("target_observation_unavailable", self.codes(custom))
+            self.assertNotIn("missing_test_target", self.codes(custom))
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")

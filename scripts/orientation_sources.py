@@ -28,9 +28,10 @@ TITLE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 MAKE_TARGET = re.compile(r"^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*&?::?(?![:=])")
 MAKE_ASSIGNMENT = re.compile(r"^(?:(?:override|private|export)[ \t]+)*[A-Za-z0-9_.-]+[ \t]*(?::{1,3}|[+?!])?=")
-MAKE_DEFINE = re.compile(r"^(?:(?:override|private|export)[ \t]+)*define\b")
-MAKE_CONDITIONAL = re.compile(r"^(?:ifeq|ifneq|ifdef|ifndef)\b")
-MAKE_DYNAMIC = re.compile(r"^(?:-?include|sinclude|else|endif|endef)\b|[:$]")
+MAKE_DEFINE = re.compile(r"^(?:(?:override|private|export)[ \t]+)*define(?:[ \t]|$)")
+MAKE_CONDITIONAL = re.compile(r"^(?:ifeq|ifneq|ifdef|ifndef)(?:[ \t]|$)")
+MAKE_RECIPE_PREFIX = re.compile(r"^(?:(?:override|private|export)[ \t]+)*\.RECIPEPREFIX[ \t]*(?::{1,3}|[+?!])?=")
+MAKE_DYNAMIC = re.compile(r"^(?:-?include|sinclude|else|endif|endef)(?:[ \t]|$)|[:$]")
 TARGET_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9:._-]{0,79}")
 DOC_COMMAND = re.compile(
     r"(?:\.venv/bin/)?python(?:3)? (?:-B )?-m (?:unittest|pytest)(?: |$)|"
@@ -267,6 +268,9 @@ def make_rules(text):
         if body.startswith("\t"):
             continue
         statement = body.partition("#")[0].strip()
+        if MAKE_RECIPE_PREFIX.match(statement):
+            yield line, None
+            break
         was_continued, continued = continued, statement.endswith("\\")
         if was_continued or continued:
             yield line, None
