@@ -284,19 +284,27 @@ def make_rules(text):
         elif blocks:
             if statement == blocks[-1]:
                 blocks.pop()
-        elif not MAKE_ASSIGNMENT.match(statement):
+        elif MAKE_ASSIGNMENT.match(statement):
+            if "$" in statement:
+                yield line, None
+        else:
             rule = MAKE_TARGET.match(statement)
             if rule:
                 suffix = statement[rule.end():].lstrip()
                 if MAKE_ASSIGNMENT.match(suffix):
+                    if "$" in suffix:
+                        yield line, None
                     continue
+                prerequisites = suffix.partition(";")[0]
                 targets = rule[1].split()
                 if ".PHONY" in targets:
-                    names = suffix.partition(";")[0].split()
+                    names = prerequisites.split()
                     if all(TARGET_NAME.fullmatch(name) for name in names):
                         targets.extend(names)
                     else:
                         yield line, None
+                elif "$" in prerequisites:
+                    yield line, None
                 yield line, targets
             elif MAKE_DYNAMIC.search(statement):
                 yield line, None

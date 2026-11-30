@@ -43,9 +43,9 @@ Make metadata follows the default filename order within each directory.
 `Makefile`. If the preferred file is refused, target availability remains
 unobservable for unresolved targets. The reader observes literal targets in
 ordinary rules and `.PHONY` declarations, including multiple targets per line.
-Includes, macro
-bodies, conditionals, custom recipe prefixes and unsupported rule shapes can leave unresolved
-targets unobservable.
+Includes, macro bodies, variable expansions in assignments or prerequisites,
+conditionals, custom recipe prefixes and unsupported rule shapes can leave
+unresolved targets unobservable.
 These commands are candidates for inspection.
 
 Retrieval filters by repeated `--source-id`, repeated `--category`, and

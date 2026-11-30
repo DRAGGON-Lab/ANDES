@@ -601,6 +601,26 @@ class OrientationTest(unittest.TestCase):
         self.assertNotIn("missing_test_target", self.codes(value))
         self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["make test"])
 
+    def test_make_expansions_in_assignments_and_prerequisites_preserve_uncertainty(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke","test"]}')
+        makefile = self.write("Makefile", "")
+        statements = ("RULE := $(eval smoke:)", "RULE := $(CREATE_TARGET)",
+                      "private RULE += $(CREATE_TARGET)", "test: RULE := $(CREATE_TARGET)",
+                      "setup: $(CREATE_TARGET)")
+        for statement in statements:
+            with self.subTest(statement=statement):
+                makefile.write_text(statement + "\ntest:\n")
+                value = self.command()["index"]
+                self.assertEqual([item["command"] for item in value["test_commands"]], ["make test"])
+                targets = [(item["code"], item["target"])
+                           for item in value["diagnostics"] if "target" in item]
+                self.assertEqual(targets, [("target_observation_unavailable", "smoke")])
+                unsupported = next(item for item in value["diagnostics"]
+                                   if item["code"] == "unsupported_target_metadata")
+                self.assertEqual(unsupported["references"][0]["start_line"], 1)
+        makefile.write_text("RULE := literal:value\ntest: ; @echo $(RULE)\n")
+        self.assertIn("missing_test_target", self.codes(self.command()))
+
     def test_make_blocks_and_target_specific_variables_do_not_establish_targets(self):
         self.write("project-orientation.json", '{"test_targets":["check","verify","lint","smoke"]}')
         self.write("Makefile", "define STAGED\ncheck:\nendef\n"
