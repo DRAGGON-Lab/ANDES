@@ -536,6 +536,20 @@ class OrientationTest(unittest.TestCase):
         self.assertFalse(blocked["index"]["test_commands"])
         self.assertEqual(snapshot(self.project), before)
 
+    def test_refused_preferred_makefile_keeps_bound_sibling_scope_unobservable(self):
+        self.write("bench/project-orientation.json", '{"test_targets":["check"]}')
+        fallback = self.write("docs/makefile", "check:\n")
+        (self.project / "docs/GNUmakefile").symlink_to(fallback.name)
+        control = self.base / "bindings.json"
+        control.write_text(json.dumps({"docs/makefile": {
+            "sha256": hashlib.sha256(fallback.read_bytes()).hexdigest(),
+            "category": "implementation", "scope": "bench",
+        }}))
+        value = self.command("index", "--scope", "bench", "--bindings", control)
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+        self.assertFalse(value["index"]["test_commands"])
+
     def test_literal_multi_target_make_rules_preserve_each_target(self):
         self.write("project-orientation.json", json.dumps({
             "test_targets": ["check", "smoke", "verify", "absent"]}))

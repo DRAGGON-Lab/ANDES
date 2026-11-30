@@ -315,6 +315,10 @@ def static_context(project, sources, texts, locations, incomplete, refused_makef
     unavailable_scopes = incomplete | {scope for path, scope in candidates.items()
                                        if path not in texts and PurePosixPath(path).name in TARGET_METADATA
                                        and (PurePosixPath(path).name not in MAKEFILES or path in makefiles)}
+    unavailable_make_dirs = {PurePosixPath(path).parent for path in makefiles if path not in texts}
+    unavailable_scopes.update(source["scope"] for source in sources
+                              if PurePosixPath(source["path"]).name in MAKEFILES
+                              and PurePosixPath(source["path"]).parent in unavailable_make_dirs)
     unobservable_tests = set()
     omitted_commands = False
 
