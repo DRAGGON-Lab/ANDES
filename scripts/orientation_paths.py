@@ -4,6 +4,7 @@ import errno
 from itertools import islice
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import unicodedata
@@ -22,12 +23,19 @@ RESTRICTED_PATH_NAMES = {
     "passphrase", "passphrases", "token", "tokens", "access-token", "access_token",
     "api-key", "api-keys", "api_key", "api_keys", "data", "dataset", "datasets",
     "raw-data", "raw_data", "installer-state", "installer_state",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_mldsa44_ed25519", "id_xmss",
+    "ssh_host_rsa_key", "ssh_host_dsa_key", "ssh_host_ecdsa_key", "ssh_host_ed25519_key",
+    "ssh_host_mldsa44_ed25519_key",
 }
 RESTRICTED_PATH_PREFIXES = tuple(
     name + separator for name in sorted(RESTRICTED_PATH_NAMES) for separator in ("-", "_", " "))
 EXCLUDED = RESTRICTED_PATH_NAMES | {
     "skills", "node_modules", "vendor", "venv", "codex_home", "codex-home",
 }
+PRIVATE_KEY_HEADER = re.compile(
+    rb"(?m)^[ \t]{0,8}(?:-----BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)?-----[ \t\r]*$"
+    rb"|PuTTY-User-Key-File-[23]:)")
+
 
 
 class Refusal(ValueError):
@@ -45,7 +53,7 @@ def excluded(name):
     stem = name.split(".", 1)[0]
     return (name.startswith(".") or name in EXCLUDED or stem in EXCLUDED
             or name.startswith(RESTRICTED_PATH_PREFIXES)
-            or name.endswith((".key", ".pem", ".p12", ".pfx")))
+            or name.endswith((".key", ".pem", ".p12", ".pfx", ".ppk")))
 
 
 def relative(path, *, scope=False):
@@ -231,7 +239,11 @@ class Project:
         code = "total_byte_limit" if remaining < MAX_SOURCE_BYTES else "source_size_limit"
         with self.directory(parts[:-1]) as fd:
             require_exact(self.names(fd, "/".join(parts[:-1]) or "."), parts[-1])
-            return read_regular(fd, parts[-1], min(remaining, MAX_SOURCE_BYTES), code, self.charge_bytes)
+            raw, identity = read_regular(fd, parts[-1], min(remaining, MAX_SOURCE_BYTES), code,
+                                         self.charge_bytes)
+            if PRIVATE_KEY_HEADER.search(raw.removeprefix(b"\xef\xbb\xbf")):
+                raise Refusal("private_key_source")
+            return raw, identity
 
     def charge_bytes(self, length):
         self.bytes_read += length

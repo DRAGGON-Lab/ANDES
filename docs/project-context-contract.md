@@ -192,6 +192,11 @@ observable changes during reads. Hidden paths, installer state, skills, and
 conventional private, controlled, data and credential locations are outside
 discovery, including explicit source locators. Reserved sensitive location names
 also exclude variants with a hyphen, underscore, or space after the name.
+The path policy includes conventional SSH key names. The source reader
+also refuses recognized private-key headers before admitting sources or
+returning excerpts. A document reproducing such a header can be refused.
+[OpenSSH file conventions](https://man.openbsd.org/ssh#FILES)
+
 Operators should use separate
 controlled locations for restricted material with project-specific names.
 Read-only access can update access times under host filesystem policy.

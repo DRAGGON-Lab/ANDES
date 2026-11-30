@@ -247,6 +247,24 @@ class OrientationTest(unittest.TestCase):
             self.assertIn("source_not_eligible", self.codes(self.retrieve("--source-id", item_id, "--excerpt", code=1)))
         self.assertEqual(snapshot(self.project), before)
 
+    def test_default_ssh_key_names_and_private_key_headers_are_refused(self):
+        self.write("README.md", "# Public\n")
+        names = ("id_rsa", "id_dsa", "docs/ID_ED25519", "docs/id_ecdsa_sk",
+                 "id_mldsa44_ed25519", "ssh_host_rsa_key", "notes.ppk")
+        for name in names:
+            self.write(name, "SYNTHETIC-CANARY")
+        marker = "-----BEGIN " + "OPENSSH " + "PRIVATE KEY-----"
+        disguised = "docs/renamed.md"
+        self.write(disguised, marker + "\r\nSYNTHETIC-PRIVATE-KEY-CANARY\n")
+        before = snapshot(self.project)
+        packet = self.export(*(arg for name in (*names, disguised) for arg in ("--source", name)))
+        self.assertEqual([item["path"] for item in packet["index"]["sources"]], ["README.md"])
+        self.assertIn("private_key_source", self.codes(packet))
+        self.assertNotIn("SYNTHETIC-PRIVATE-KEY-CANARY", json.dumps(packet))
+        source_id = hashlib.sha256(disguised.encode()).hexdigest()
+        self.assertIn("source_not_eligible", self.codes(self.retrieve("--source-id", source_id, "--excerpt", code=1)))
+        self.assertEqual(snapshot(self.project), before)
+
     def test_git_plumbing_preserves_metadata_and_never_invokes_helpers(self):
         self.git("init", "-q")
         self.write("README.md", "# Root\n")
