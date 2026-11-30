@@ -19,7 +19,7 @@ from orientation_paths import (
 )
 from orientation_records import summarize
 from orientation_sources import (
-    CATEGORIES, DOC_DIRS, TARGET_METADATA, andes_review, authority_diagnostics, classify, component_file, conventional,
+    CATEGORIES, DOC_DIRS, MAKEFILES, TARGET_METADATA, andes_review, authority_diagnostics, classify, component_file, conventional,
     is_instruction, reference, sections, static_context, within,
 )
 from resolve_release import parse_json
@@ -103,6 +103,7 @@ def validate_bindings(bindings):
 def discover(project, scope, report):
     known = {}
     incomplete = set()
+    refused_makefiles = {}
 
     def visit(parts, *, recursive):
         path = "/".join(parts) or "."
@@ -133,12 +134,17 @@ def discover(project, scope, report):
                 if conventional(name) or folded_directory(name) or code == "nested_repository" or recursive:
                     report(code, path=locator)
                 searchable_directory = recursive or folded_directory(name)
-                if name in TARGET_METADATA or searchable_directory and code != "nested_repository":
+                if name in MAKEFILES:
+                    refused_makefiles[locator] = owner
+                elif name in TARGET_METADATA or searchable_directory and code != "nested_repository":
                     incomplete.add(owner)
                 continue
             if kind == "directory" and name in TARGET_METADATA:
                 report("unsupported_target_metadata", path=locator)
-                incomplete.add(owner)
+                if name in MAKEFILES:
+                    refused_makefiles[locator] = owner
+                else:
+                    incomplete.add(owner)
             elif kind == "directory" and (recursive or folded_directory(name)):
                 if len(parts) == MAX_DEPTH:
                     report("depth_limit", path=locator)
@@ -153,7 +159,7 @@ def discover(project, scope, report):
     visit([], recursive=False)
     for depth in range(1, len(scope) + 1):
         visit(scope[:depth], recursive=False)
-    return known, incomplete
+    return known, incomplete, refused_makefiles
 
 
 def folded_directory(name):
@@ -293,7 +299,7 @@ def build_index(args, root, fd):
         raise Refusal("invalid_snapshot_sha256")
     report = Diagnostics()
     project = Project(fd)
-    locations, incomplete = discover(project, scope_parts, report)
+    locations, incomplete, refused_makefiles = discover(project, scope_parts, report)
     explicit = set()
     for path in sorted(set(args.source + args.record)):
         try:
@@ -313,7 +319,7 @@ def build_index(args, root, fd):
                           key=lambda item: (item["scope"].count("/") + (item["scope"] != "."),
                                             item["path"]))
     authority_diagnostics(applicable, report)
-    commands = static_context(project, applicable, texts, locations, incomplete, report)
+    commands = static_context(project, applicable, texts, locations, incomplete, refused_makefiles, report)
     proposals = andes_review(applicable, texts, report)
     git = git_observation(fd, root, captured)
     lifecycle = summarize(records, origins, context, args.project_id, args.snapshot_sha256, git, report)

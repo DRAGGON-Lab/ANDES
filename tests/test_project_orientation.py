@@ -512,6 +512,30 @@ class OrientationTest(unittest.TestCase):
         self.write("pyproject.toml", '[project]\nversion = "2.0.0"')
         self.assertIn("version_mismatch", self.codes(self.command()))
 
+    def test_default_makefile_names_and_precedence_in_a_component(self):
+        self.write("bench/project-orientation.json", '{"test_targets":["smoke","check"]}')
+        self.write("bench/makefile", "smoke:\n")
+        lower = self.command("index", "--scope", "bench")["index"]
+        self.assertEqual([item["command"] for item in lower["test_commands"]], ["make smoke"])
+        self.assertEqual({item["target"] for item in lower["diagnostics"]
+                          if item["code"] == "missing_test_target"}, {"check"})
+        preferred = self.write("bench/GNUmakefile", "check:\n")
+        selected = self.command("index", "--scope", "bench")["index"]
+        self.assertEqual([item["command"] for item in selected["test_commands"]], ["make check"])
+        self.assertEqual({item["target"] for item in selected["diagnostics"]
+                          if item["code"] == "missing_test_target"}, {"smoke"})
+        preferred.unlink()
+        outside = self.base / "outside-make"
+        outside.write_text("check:\n")
+        preferred.symlink_to(outside)
+        before = snapshot(self.project)
+        blocked = self.command("index", "--scope", "bench")
+        self.assertIn("unsafe_entry", self.codes(blocked))
+        self.assertIn("target_observation_unavailable", self.codes(blocked))
+        self.assertNotIn("missing_test_target", self.codes(blocked))
+        self.assertFalse(blocked["index"]["test_commands"])
+        self.assertEqual(snapshot(self.project), before)
+
     def test_literal_multi_target_make_rules_preserve_each_target(self):
         self.write("project-orientation.json", json.dumps({
             "test_targets": ["check", "smoke", "verify", "absent"]}))

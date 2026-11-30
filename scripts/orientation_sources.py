@@ -9,10 +9,10 @@ from orientation_paths import Refusal, fold, relative
 from resolve_release import parse_json
 
 INSTRUCTIONS = {"AGENTS.md", "AGENT.md", "CONSTITUTION.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS"}
-METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini", "tox.ini",
-            "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt", "uv.lock", "project-orientation.json"}
-TARGET_METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini",
-                   "tox.ini", "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt"}
+MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
+TARGET_METADATA = {*MAKEFILES, "pyproject.toml", "package.json", "pytest.ini", "tox.ini",
+                   "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt"}
+METADATA = TARGET_METADATA | {"uv.lock", "project-orientation.json"}
 PARSED_BUILD_COMMANDS = {
     "pytest.ini": ("python -m pytest", "pytest"),
     "tox.ini": ("tox", "tox"),
@@ -293,13 +293,28 @@ def make_rules(text):
                 yield line, None
 
 
-def static_context(project, sources, texts, locations, incomplete, report):
+def selected_makefiles(locations):
+    selected = {}
+    for path in locations:
+        candidate = PurePosixPath(path)
+        if candidate.name not in MAKEFILES:
+            continue
+        current = selected.get(candidate.parent)
+        if current is None or MAKEFILES.index(candidate.name) < MAKEFILES.index(current.name):
+            selected[candidate.parent] = candidate
+    return {path.as_posix() for path in selected.values()}
+
+
+def static_context(project, sources, texts, locations, incomplete, refused_makefiles, report):
     commands = []
     implementations = defaultdict(list)
     specifications = defaultdict(list)
     available_declared_tests = set()
-    unavailable_scopes = incomplete | {scope for path, scope in locations.items()
-                                       if path not in texts and PurePosixPath(path).name in TARGET_METADATA}
+    candidates = locations | refused_makefiles
+    makefiles = selected_makefiles(candidates)
+    unavailable_scopes = incomplete | {scope for path, scope in candidates.items()
+                                       if path not in texts and PurePosixPath(path).name in TARGET_METADATA
+                                       and (PurePosixPath(path).name not in MAKEFILES or path in makefiles)}
     unobservable_tests = set()
     omitted_commands = False
 
@@ -346,7 +361,9 @@ def static_context(project, sources, texts, locations, incomplete, report):
         text = texts[path]
         file = PurePosixPath(path)
         name = file.name
-        if name in {"Makefile", "GNUmakefile"}:
+        if name in MAKEFILES:
+            if path not in makefiles:
+                continue
             first_unparsed = None
             for line, targets in make_rules(text):
                 if targets is None:
