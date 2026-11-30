@@ -115,7 +115,8 @@ scope. A binding classifies an admitted source and provides an optional
 disposition. Use `--source` when the path also needs discovery.
 
 The optional `project-orientation.json` specification supports a literal
-`version` string, an `entrypoints` map from names to relative file paths, and a
+nonblank, NUL-free `version` string, an `entrypoints` map from names to relative
+file paths, and a
 `test_targets` list of literal target names. The index checks entry types,
 recognized static target declarations and version equality. Matching rules
 are lexical and bounded. `missing_test_target` records absence within the

@@ -557,6 +557,20 @@ class OrientationTest(unittest.TestCase):
             self.assertIn("target_observation_unavailable", self.codes(custom))
             self.assertNotIn("missing_test_target", self.codes(custom))
 
+    def test_declared_version_uses_same_validation_as_implementation(self):
+        self.write("pyproject.toml", '[project]\nversion = "2.0.0"\n')
+        for invalid in ("", "  ", "2.0\x00", 2):
+            with self.subTest(version=invalid):
+                self.write("project-orientation.json", json.dumps({"version": invalid}))
+                value = self.command()
+                self.assertIn("invalid_static_metadata", self.codes(value))
+                self.assertNotIn("version_mismatch", self.codes(value))
+        for declared in ({}, {"version": "2.0.0"}, {"version": "1.0.0"}):
+            self.write("project-orientation.json", json.dumps(declared))
+            value = self.command()
+            self.assertNotIn("invalid_static_metadata", self.codes(value))
+            self.assertEqual("version_mismatch" in self.codes(value), declared == {"version": "1.0.0"})
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")

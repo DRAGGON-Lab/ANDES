@@ -175,7 +175,7 @@ def safe_target(project, scope, path):
     return project.target(full)
 
 
-def observed_version(metadata):
+def version_value(metadata):
     if "version" not in metadata:
         return None
     value = metadata["version"]
@@ -228,10 +228,10 @@ def validate_build_metadata(name, text):
 def spec_facts(text):
     values = parse_json(text.encode(), "orientation specification")
     if (not isinstance(values, dict) or values.keys() - {"version", "entrypoints", "test_targets"}
-            or ("version" in values and not isinstance(values["version"], str))
             or ("entrypoints" in values and not isinstance(values["entrypoints"], dict))
             or ("test_targets" in values and not isinstance(values["test_targets"], list))):
         raise ValueError("invalid orientation specification")
+    version_value(values)
     targets = values.get("test_targets", [])
     entries = values.get("entrypoints", {})
     if (len(targets) > MAX_FACTS or len(entries) > MAX_FACTS
@@ -368,7 +368,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
                 data = parse_json(text.encode(), "package metadata")
                 if not isinstance(data, dict):
                     raise ValueError("invalid package metadata")
-                implementations[scope].append((observed_version(data), source))
+                implementations[scope].append((version_value(data), source))
                 if "scripts" in data and not isinstance(data["scripts"], dict):
                     raise ValueError("invalid package scripts")
                 scripts = data.get("scripts", {})
@@ -402,7 +402,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
             elif name == "pyproject.toml":
                 data = tomllib.loads(text)
                 meta = optional_table(data, "project") or {}
-                implementations[scope].append((observed_version(meta), source))
+                implementations[scope].append((version_value(meta), source))
                 tools = optional_table(data, "tool") or {}
                 pytest = optional_table(tools, "pytest") or {}
                 options = optional_table(pytest, "ini_options")
@@ -462,7 +462,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
                     incomplete_target = scope in unavailable_scopes or key in unobservable_tests
                     code = "target_observation_unavailable" if incomplete_target else "missing_test_target"
                     report(code, target=target, references=[ref("test_targets")])
-            if spec.get("version"):
+            if "version" in spec:
                 if source["category"] == "specification" and source["authority"]["status"] == "trusted":
                     declared["version"].append((spec["version"], ref("version")))
                 for observed, metadata in implementations[scope]:
