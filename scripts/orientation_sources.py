@@ -1,5 +1,6 @@
 """Source classification and static comparisons for A3.2."""
 from collections import defaultdict
+import configparser
 from pathlib import PurePosixPath
 import re
 import tomllib
@@ -12,6 +13,12 @@ METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest
             "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt", "uv.lock", "project-orientation.json"}
 TARGET_METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini",
                    "tox.ini", "Cargo.toml", "go.mod", "CMakeLists.txt"}
+PARSED_BUILD_COMMANDS = {
+    "pytest.ini": ("python -m pytest", "pytest"),
+    "tox.ini": ("tox", "tox"),
+    "Cargo.toml": ("cargo test", "cargo"),
+}
+UNSUPPORTED_BUILD_TARGETS = {"go.mod": "go", "CMakeLists.txt": "ctest"}
 DOC_DIRS = {"doc", "docs", "documentation", "adr", "adrs", "decisions", "spec", "specs",
             "requirements", "design", "designs", "evidence"}
 TEXT_DOCS = {".md", ".rst", ".adoc", ".txt", ".markdown"}
@@ -176,6 +183,33 @@ def optional_table(table, name):
     return value
 
 
+def validate_build_metadata(name, text):
+    if name == "Cargo.toml":
+        manifest = tomllib.loads(text)
+        package = optional_table(manifest, "package")
+        workspace = optional_table(manifest, "workspace")
+        if package is not None:
+            label = package.get("name")
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("Cargo package name is missing or invalid")
+        else:
+            members = workspace.get("members") if workspace is not None else None
+            if not isinstance(members, list) or not members or any(
+                not isinstance(item, str) or not item.strip() for item in members
+            ):
+                raise ValueError("Cargo workspace has no supported member list")
+        return
+
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(text)
+    if name == "pytest.ini":
+        if config.has_section("pytest") or not config.sections() and not config.defaults():
+            return
+    elif any(section in {"tox", "testenv"} or section.startswith("testenv:") for section in config.sections()):
+        return
+    raise ValueError("unsupported or missing INI configuration section")
+
+
 def spec_facts(text):
     values = parse_json(text.encode(), "orientation specification")
     if (not isinstance(values, dict) or values.keys() - {"version", "entrypoints", "test_targets"}
@@ -218,7 +252,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
     available_declared_tests = set()
     unavailable_scopes = incomplete | {scope for path, scope in locations.items()
                                        if path not in texts and PurePosixPath(path).name in TARGET_METADATA}
-    invalid_declared_tests = set()
+    unobservable_tests = set()
     omitted_commands = False
 
     for source in sources:
@@ -288,7 +322,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
                     eligible_name = TARGET_NAME.fullmatch(entry)
                     if not isinstance(script, str) or not script.strip() or "\0" in script:
                         if key in declared_tests:
-                            invalid_declared_tests.add(key)
+                            unobservable_tests.add(key)
                         if invalid < MAX_FACTS:
                             report("invalid_package_script", path=path,
                                    references=[reference(source, declaration_line(text, entry) if eligible_name else 1)],
@@ -336,14 +370,14 @@ def static_context(project, sources, texts, locations, incomplete, report):
                                     reference(source, declaration_line(text, entry)), "missing_entrypoint")
                 if len(scripts) > MAX_FACTS:
                     report("entrypoint_limit", path=path)
-            elif name in {"pytest.ini", "tox.ini", "Cargo.toml", "go.mod", "CMakeLists.txt"}:
-                cmd, target = {
-                    "pytest.ini": ("python -m pytest", "pytest"), "tox.ini": ("tox", "tox"),
-                    "Cargo.toml": ("cargo test", "cargo"), "go.mod": ("go test ./...", "go"),
-                    "CMakeLists.txt": ("ctest", "ctest"),
-                }[name]
+            elif name in PARSED_BUILD_COMMANDS:
+                validate_build_metadata(name, text)
+                cmd, target = PARSED_BUILD_COMMANDS[name]
                 command(scope, cmd, reference(source, 1), target, test_command=True)
-        except (ValueError, RecursionError):
+            elif name in UNSUPPORTED_BUILD_TARGETS:
+                unobservable_tests.add((scope, UNSUPPORTED_BUILD_TARGETS[name]))
+                report("unsupported_target_metadata", path=path)
+        except (ValueError, RecursionError, configparser.Error):
             if name in TARGET_METADATA:
                 unavailable_scopes.add(scope)
             report("invalid_static_metadata", path=path)
@@ -362,7 +396,7 @@ def static_context(project, sources, texts, locations, incomplete, report):
             for target in sorted(set(spec.get("test_targets", []))):
                 key = (scope, target)
                 if key not in available_declared_tests:
-                    incomplete_target = scope in unavailable_scopes or key in invalid_declared_tests
+                    incomplete_target = scope in unavailable_scopes or key in unobservable_tests
                     code = "target_observation_unavailable" if incomplete_target else "missing_test_target"
                     report(code, target=target, references=[ref("test_targets")])
             if spec.get("version"):

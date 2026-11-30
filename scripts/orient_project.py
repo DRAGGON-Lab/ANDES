@@ -421,7 +421,7 @@ def check_freshness(root, fd, packet, report):
 def selection(args, packet, captured, status):
     scope = args.scope or packet["index"]["scope"]
     relative(scope, scope=True)
-    if not (within(packet["index"]["scope"], scope) or within(scope, packet["index"]["scope"])):
+    if not within(packet["index"]["scope"], scope):
         raise Refusal("scope_not_indexed")
     if not 1 <= args.limit <= MAX_RETRIEVAL:
         raise Refusal("invalid_result_limit")

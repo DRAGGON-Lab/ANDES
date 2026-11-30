@@ -111,6 +111,19 @@ class OrientationTest(unittest.TestCase):
         self.assertIn("source_replaced", self.codes(result))
         self.assertNotIn("excerpt", json.dumps(result.get("results", [])))
 
+    def test_retrieval_scope_must_have_been_indexed(self):
+        self.write("AGENTS.md", "# Root guidance\n")
+        self.write("bench/AGENTS.md", "# Bench guidance\n")
+        self.write("bench/sub/AGENTS.md", "# Nested guidance\n")
+        self.export("--scope", "bench")
+        nested = self.retrieve("--scope", "bench/sub", code=1)
+        self.assertIn("scope_not_indexed", self.codes(nested))
+        self.assertFalse(nested["results"])
+        root = self.retrieve("--scope", ".", "--category", "normative")
+        self.assertEqual([item["path"] for item in root["results"]], ["AGENTS.md"])
+        same = self.retrieve("--scope", "bench", "--category", "normative")
+        self.assertEqual({item["path"] for item in same["results"]}, {"AGENTS.md", "bench/AGENTS.md"})
+
     def test_changed_removed_and_added_sources(self):
         self.write("README.md", "# Root\n")
         self.write("docs/removed.md", "# Remove me\n")
@@ -412,6 +425,36 @@ class OrientationTest(unittest.TestCase):
         value = self.command()
         self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["python -m pytest"])
         self.assertNotIn("missing_test_target", self.codes(value))
+
+    def test_build_config_presence_alone_does_not_establish_target_availability(self):
+        cases = (
+            ("pytest.ini", "pytest", "no section\n", "[pytest]\n", "python -m pytest"),
+            ("tox.ini", "tox", "[unterminated\n", "[tox]\n", "tox"),
+            ("Cargo.toml", "cargo", 'package = "malformed"', '[package]\nname = "fixture"\n', "cargo test"),
+            ("go.mod", "go", "module example.invalid/project\n", None, None),
+            ("CMakeLists.txt", "ctest", "enable_testing()\n", None, None),
+        )
+        for name, target, initial, valid, command in cases:
+            with self.subTest(name=name):
+                self.write("project-orientation.json", json.dumps({"test_targets": [target]}))
+                path = self.write(name, initial)
+                result = self.command()
+                code = "invalid_static_metadata" if valid else "unsupported_target_metadata"
+                self.assertIn(code, self.codes(result))
+                self.assertIn("target_observation_unavailable", self.codes(result))
+                self.assertNotIn("missing_test_target", self.codes(result))
+                self.assertFalse(result["index"]["test_commands"])
+                self.assertIn(name, {item["path"] for item in result["index"]["sources"]})
+                if valid:
+                    path.write_text(valid)
+                    present = self.command()
+                    self.assertEqual([item["command"] for item in present["index"]["test_commands"]], [command])
+                    self.assertNotIn("target_observation_unavailable", self.codes(present))
+            path.unlink()
+        self.write("project-orientation.json", '{"test_targets":["pytest"]}')
+        self.write("pytest.ini", "")
+        result = self.command()
+        self.assertEqual([item["command"] for item in result["index"]["test_commands"]], ["python -m pytest"])
 
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')

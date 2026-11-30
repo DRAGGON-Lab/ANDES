@@ -41,7 +41,8 @@ scripts, and from recognized tool configuration such as pytest settings.
 These commands are candidates for inspection.
 
 Retrieval filters by repeated `--source-id`, repeated `--category`, and
-`--scope`. The scope filter uses the captured index's coverage. Query terms
+`--scope`. Retrieval accepts the indexed scope or an ancestor. Build a new
+index before retrieving a descendant scope. Query terms
 must match within a single relative path and section heading, using
 case-insensitive word matching. Results prioritize explicit selection, narrower
 applicable scope, trusted authority and match count, then relative path and
@@ -120,7 +121,11 @@ an unresolved target when a path refusal, discovery limit, or invalid input
 leaves the inspection incomplete. A valid inspected declaration establishes
 presence even when other metadata is unavailable. npm script values must be
 nonblank strings without NUL characters to establish presence or produce
-command candidates.
+command candidates. The supported INI and Cargo manifest checks inspect
+configuration syntax and recognized declarations. An empty `pytest.ini` is a
+supported configuration marker. Go module and CMake files are indexed as
+references. Their target availability remains unobservable through this
+static check. [pytest configuration](https://docs.pytest.org/en/stable/reference/customize.html) · [tox configuration](https://tox.wiki/en/stable/reference/config.html) · [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)
 
 `Version: …` lines in prose and the known ANDES installer/rollback case
 produce review candidates. The installer case is a source-pinned example
