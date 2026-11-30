@@ -12,7 +12,7 @@ INSTRUCTIONS = {"AGENTS.md", "AGENT.md", "CONSTITUTION.md", "CLAUDE.md", "GEMINI
 METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini", "tox.ini",
             "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt", "uv.lock", "project-orientation.json"}
 TARGET_METADATA = {"Makefile", "GNUmakefile", "pyproject.toml", "package.json", "pytest.ini",
-                   "tox.ini", "Cargo.toml", "go.mod", "CMakeLists.txt"}
+                   "tox.ini", "setup.cfg", "Cargo.toml", "go.mod", "CMakeLists.txt"}
 PARSED_BUILD_COMMANDS = {
     "pytest.ini": ("python -m pytest", "pytest"),
     "tox.ini": ("tox", "tox"),
@@ -188,6 +188,12 @@ def optional_table(table, name):
     return value
 
 
+def parse_ini(text):
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(text)
+    return config
+
+
 def validate_build_metadata(name, text):
     if name == "Cargo.toml":
         manifest = tomllib.loads(text)
@@ -205,8 +211,7 @@ def validate_build_metadata(name, text):
                 raise ValueError("Cargo workspace has no supported member list")
         return
 
-    config = configparser.ConfigParser(interpolation=None)
-    config.read_string(text)
+    config = parse_ini(text)
     if name == "pytest.ini":
         if config.has_section("pytest") or not config.sections() and not config.defaults():
             return
@@ -375,6 +380,12 @@ def static_context(project, sources, texts, locations, incomplete, report):
                                     reference(source, declaration_line(text, entry)), "missing_entrypoint")
                 if len(scripts) > MAX_FACTS:
                     report("entrypoint_limit", path=path)
+            elif name == "setup.cfg":
+                config = parse_ini(text)
+                for section, filename in (("tool:pytest", "pytest.ini"), ("tox:tox", "tox.ini")):
+                    if config.has_section(section):
+                        cmd, target = PARSED_BUILD_COMMANDS[filename]
+                        command(scope, cmd, reference(source, 1), target, test_command=True)
             elif name in PARSED_BUILD_COMMANDS:
                 validate_build_metadata(name, text)
                 cmd, target = PARSED_BUILD_COMMANDS[name]

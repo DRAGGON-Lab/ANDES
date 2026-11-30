@@ -224,6 +224,29 @@ class OrientationTest(unittest.TestCase):
             self.assertIn("source_not_eligible", self.codes(result))
         self.assertEqual(snapshot(self.project), before)
 
+    def test_password_and_token_names_are_excluded_as_files_and_directories(self):
+        self.write("README.md", "# Public\n")
+        restricted_files = ("passwords.txt", "api_keys.md")
+        restricted_dirs = ("password", "passwords", "password-local", "passphrases",
+                           "access-token_notes", "tokens")
+        for path in restricted_files:
+            self.write(path, "PRIVATE-CANARY")
+        for directory in restricted_dirs:
+            self.write(f"{directory}/README.md", "PRIVATE-CANARY")
+        paths = (*restricted_files, *(f"{directory}/README.md" for directory in restricted_dirs))
+        before = snapshot(self.project)
+        self.assertEqual([item["path"] for item in self.command()["index"]["sources"]], ["README.md"])
+        packet = self.export(*(arg for path in paths for arg in ("--source", path)))
+        self.assertEqual([item["path"] for item in packet["index"]["sources"]], ["README.md"])
+        self.assertNotIn("PRIVATE-CANARY", json.dumps(packet))
+        for directory in restricted_dirs:
+            refused = self.command("index", "--scope", directory, code=1)
+            self.assertIn("excluded_path", self.codes(refused))
+        for path in restricted_files:
+            item_id = hashlib.sha256(path.encode()).hexdigest()
+            self.assertIn("source_not_eligible", self.codes(self.retrieve("--source-id", item_id, "--excerpt", code=1)))
+        self.assertEqual(snapshot(self.project), before)
+
     def test_git_plumbing_preserves_metadata_and_never_invokes_helpers(self):
         self.git("init", "-q")
         self.write("README.md", "# Root\n")
@@ -455,6 +478,23 @@ class OrientationTest(unittest.TestCase):
         self.write("pytest.ini", "")
         result = self.command()
         self.assertEqual([item["command"] for item in result["index"]["test_commands"]], ["python -m pytest"])
+
+    def test_setup_cfg_contributes_only_observed_tool_sections(self):
+        self.write("project-orientation.json", '{"test_targets":["pytest","tox"]}')
+        config = self.write("setup.cfg", "[tool:pytest]\naddopts = -q\n[tox:tox]\n")
+        present = self.command()
+        self.assertEqual([item["command"] for item in present["index"]["test_commands"]],
+                         ["python -m pytest", "tox"])
+        self.assertNotIn("missing_test_target", self.codes(present))
+        config.write_text("unparseable\n")
+        invalid = self.command()
+        self.assertIn("invalid_static_metadata", self.codes(invalid))
+        self.assertIn("target_observation_unavailable", self.codes(invalid))
+        self.assertNotIn("missing_test_target", self.codes(invalid))
+        config.write_text("[metadata]\nname = example\n")
+        ordinary = self.command()
+        self.assertIn("missing_test_target", self.codes(ordinary))
+        self.assertNotIn("target_observation_unavailable", self.codes(ordinary))
 
     def test_malformed_implementation_versions_have_an_incomplete_observation(self):
         self.write("project-orientation.json", '{"version":"1.0.0"}')

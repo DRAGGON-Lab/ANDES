@@ -122,8 +122,9 @@ leaves the inspection incomplete. A valid inspected declaration establishes
 presence even when other metadata is unavailable. npm script values must be
 nonblank strings without NUL characters to establish presence or produce
 command candidates. The supported INI and Cargo manifest checks inspect
-configuration syntax and recognized declarations. An empty `pytest.ini` is a
-supported configuration marker. Go module and CMake files are indexed as
+configuration syntax and recognized declarations. A `setup.cfg` can contribute
+pytest or tox observations through its respective tool sections. An empty
+`pytest.ini` is a supported configuration marker. Go module and CMake files are indexed as
 references. Their target availability remains unobservable through this
 static check. [pytest configuration](https://docs.pytest.org/en/stable/reference/customize.html) · [tox configuration](https://tox.wiki/en/stable/reference/config.html) · [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)
 

@@ -18,7 +18,9 @@ MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_INDEX_BYTES = 16 * 1024 * 1024
 RESTRICTED_PATH_NAMES = {
     "private", "restricted", "controlled", "protected", "held-out", "heldout",
-    "secret", "secrets", "credential", "credentials", "data", "dataset", "datasets",
+    "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd",
+    "passphrase", "passphrases", "token", "tokens", "access-token", "access_token",
+    "api-key", "api-keys", "api_key", "api_keys", "data", "dataset", "datasets",
     "raw-data", "raw_data", "installer-state", "installer_state",
 }
 RESTRICTED_PATH_PREFIXES = tuple(
