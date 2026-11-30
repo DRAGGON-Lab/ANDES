@@ -512,6 +512,26 @@ class OrientationTest(unittest.TestCase):
         self.write("pyproject.toml", '[project]\nversion = "2.0.0"')
         self.assertIn("version_mismatch", self.codes(self.command()))
 
+    def test_literal_multi_target_make_rules_preserve_each_target(self):
+        self.write("project-orientation.json", json.dumps({
+            "test_targets": ["check", "smoke", "verify", "absent"]}))
+        self.write("Makefile", "TEST_OPTS := -q\n.PHONY: test check\n"
+                   "test check: shared\nsmoke verify &: shared\n")
+        value = self.command()["index"]
+        self.assertEqual([item["command"] for item in value["test_commands"]],
+                         ["make test", "make check", "make smoke", "make verify"])
+        self.assertEqual([(item["code"], item["target"]) for item in value["diagnostics"] if "target" in item],
+                         [("missing_test_target", "absent")])
+
+    def test_unparsed_make_rules_keep_unresolved_targets_unobservable(self):
+        self.write("project-orientation.json", '{"test_targets":["smoke","test"]}')
+        self.write("Makefile", "include project-rules.mk\ntask $(EXTRA):\ntest:\n")
+        value = self.command()
+        self.assertIn("unsupported_target_metadata", self.codes(value))
+        self.assertIn("target_observation_unavailable", self.codes(value))
+        self.assertNotIn("missing_test_target", self.codes(value))
+        self.assertEqual([item["command"] for item in value["index"]["test_commands"]], ["make test"])
+
     def test_target_presence_and_absence_use_inspected_metadata(self):
         self.write("project-orientation.json", '{"test_targets":["smoke", "absent"]}')
         self.write("Makefile", "smoke:\n")

@@ -38,6 +38,8 @@ Text outside Markdown has a whole-file range. Discovered shell examples include
 a small set of recognized test invocations in fenced shell blocks. Static test
 commands also come from declared or test-like Make targets and package
 scripts, and from recognized tool configuration such as pytest settings.
+Literal Make rules can declare several targets on one line. Includes and
+unsupported rule shapes can leave unresolved targets unobservable.
 These commands are candidates for inspection.
 
 Retrieval filters by repeated `--source-id`, repeated `--category`, and

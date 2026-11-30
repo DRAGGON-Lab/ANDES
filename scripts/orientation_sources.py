@@ -26,7 +26,9 @@ CATEGORIES = {"normative", "specification", "implementation", "coordination", "e
 ADR = re.compile(r"(?:adr[-_.]?\d+.*|decision[-_.].+)\.(?:md|rst|adoc|txt)", re.I)
 TITLE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-MAKE_TARGET = re.compile(r"^([a-zA-Z][\w.-]*):(?:[^=]|$)")
+MAKE_TARGET = re.compile(r"^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*&?::?(?![:=])")
+MAKE_ASSIGNMENT = re.compile(r"^[^:=]+(?::{1,3}|[+?!])?=")
+MAKE_DYNAMIC = re.compile(r"^(?:-?include|sinclude|define)\b|[:$]")
 TARGET_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9:._-]{0,79}")
 DOC_COMMAND = re.compile(
     r"(?:\.venv/bin/)?python(?:3)? (?:-B )?-m (?:unittest|pytest)(?: |$)|"
@@ -289,6 +291,8 @@ def static_context(project, sources, texts, locations, incomplete, report):
         elif not omitted_commands:
             report("test_command_limit", references=[ref])
             omitted_commands = True
+
+
     def verify_path(scope, locators, expected, ref, code):
         incomplete = False
         for path in locators:
@@ -307,10 +311,26 @@ def static_context(project, sources, texts, locations, incomplete, report):
         file = PurePosixPath(path)
         name = file.name
         if name in {"Makefile", "GNUmakefile"}:
+            first_unparsed = None
+            continued = False
             for line, body in enumerate(text.split("\n"), 1):
-                target = MAKE_TARGET.match(body)
-                if target and TARGET_NAME.fullmatch(target[1]):
-                    command(scope, "make " + target[1], reference(source, line), target[1])
+                statement = body.partition("#")[0].strip()
+                continuation = statement.endswith("\\")
+                if not body.startswith("\t"):
+                    if continued or continuation:
+                        first_unparsed = first_unparsed or line
+                    elif not MAKE_ASSIGNMENT.match(statement):
+                        rule = MAKE_TARGET.match(statement)
+                        if rule:
+                            for target in rule[1].split():
+                                if TARGET_NAME.fullmatch(target):
+                                    command(scope, "make " + target, reference(source, line), target)
+                        elif MAKE_DYNAMIC.search(statement):
+                            first_unparsed = first_unparsed or line
+                continued = continuation and not body.startswith("\t")
+            if first_unparsed is not None:
+                unavailable_scopes.add(scope)
+                report("unsupported_target_metadata", path=path, references=[reference(source, first_unparsed)])
             continue
         if file.suffix.lower() in {".md", ".markdown"}:
             for line, value in documented_commands(text):
