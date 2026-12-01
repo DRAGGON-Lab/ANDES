@@ -348,13 +348,18 @@ class Archive:
             return db.execute("SELECT e.* FROM events e WHERE project=? ORDER BY recorded, id",
                               (project,)).fetchall()
         facts = self._facts(db, project, now, ("binding", "parent"))
-        bindings = {item["id"]: item["value"] for item in facts if item["kind"] == "binding"}
         rows = db.execute(f"""
             SELECT e.project, e.id, e.sha256, e.grant_id, e.recorded, e.state_id, e.parent_id, e.binding_id {extra}
               FROM events e JOIN grants g ON e.project=g.project AND e.grant_id=g.id
              WHERE e.project=? AND g.revoked=0 AND g.expires>? AND g.starts<=?
              ORDER BY e.recorded, e.id
         """, (project, now, now)).fetchall()
+        return self._authorized_lineage_rows(project, rows, facts)
+
+    def _authorized_lineage_rows(self, project, rows, facts):
+        if self.dataset == "synthetic":
+            return rows
+        bindings = {item["id"]: item["value"] for item in facts if item["kind"] == "binding"}
         rows = [row for row in rows if row["binding_id"] is None or row["binding_id"] in bindings]
         parents = {contract_key(project, item["value"]["child"]): contract_key(project, item["value"]["parent"])
                    for item in facts if item["kind"] == "parent"}
@@ -580,7 +585,6 @@ class Archive:
                         fact_targets.add((row["kind"], row["id"]))
             # Preserve only branches still rooted after removal. Eligibility and
             # physical removal each use the ancestry available to that operation.
-            before = rooted_rows(rows)
             active = [row for row in rows if row["id"] in available]
             active_before = rooted_rows(active)
             projected_facts = [{**dict(row), "value": decode(row["data"])} for row in fact_rows]
@@ -598,8 +602,14 @@ class Archive:
             targets.update(row["id"] for row in rows if row["binding_id"] in removed_bindings)
             if expired:
                 targets |= available - active_before
-            targets |= before - rooted_rows([row for row in rows if row["id"] not in targets])
-            targets |= active_before - rooted_rows([row for row in active if row["id"] not in targets])
+            retained_facts = [row for row in projected_facts if row["sha256"] in kept - lost_active]
+            physical_before = self._authorized_lineage_rows(project, rows, projected_facts)
+            physical_after = self._authorized_lineage_rows(project, [row for row in rows if row["id"] not in targets],
+                                                           retained_facts)
+            targets |= rooted_rows(physical_before) - rooted_rows(physical_after)
+            active_after = self._authorized_lineage_rows(project, [row for row in active if row["id"] not in targets],
+                                                         [row for row in active_facts if row["sha256"] in active_kept])
+            targets |= active_before - rooted_rows(active_after)
             removed = sorted((row for row in rows if row["id"] in targets), key=lambda row: row["id"])
             removed_facts.sort(key=lambda row: (row["kind"], row["id"]))
             plan = {"operation": "prune" if expired else "delete", "project": project,

@@ -70,12 +70,13 @@ class NativeProjection:
 
     def exec_event(self, item):
         kind = item.get("type") if isinstance(item, dict) else None
-        if kind == "thread.started" and bounded_identity(item.get("thread_id")) and self.session is None:
+        if kind == "thread.started" and bounded_identity(item.get("thread_id")):
             self.session = self.identifier("session", "exec-json", item["thread_id"])
+            self.turn = None
             return self.session_start("codex_cli")
         if self.session is None:
             return []
-        if kind == "turn.started" and self.turn is None:
+        if kind == "turn.started":
             self.turn_number += 1
             self.turn = self.identifier("turn", "exec-json", self.session, self.run, self.turn_number)
             return self.record("turn_started", {"initiator": "unknown"}, "start", turn=self.turn)
@@ -164,10 +165,18 @@ def consume_exec(archive, project, cwd, run, stream):
         try:
             if raw is None:
                 raise Refusal("native_line_limit")
-            records = projection.exec_event(decode(raw))
-            if not records:
-                counts["ignored"] += 1
-                continue
+            event = decode(raw)
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                raise Refusal("invalid_native_event_type")
+        except Refusal:
+            projection.turn = None
+            counts["refused"] += 1
+            continue
+        records = projection.exec_event(event)
+        if not records:
+            counts["ignored"] += 1
+            continue
+        try:
             counts["admitted"] += archive.admit(records, adapter="exec-json")
         except Refusal:
             counts["refused"] += 1

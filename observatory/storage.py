@@ -18,8 +18,11 @@ def private_directory(path, *, create=False):
     path = canonical(path)
     codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).resolve()
     home_state = Path.home().resolve() / ".codex"
+    protected = (codex_home, home_state)
     for parent in (path, *path.parents):
-        if (parent.name in {".git", ".andes", ".codex"} or parent in {codex_home, home_state}
+        if (parent.name.casefold() in {".git", ".andes", ".codex"}
+                or any(parent == root or parent.exists() and root.exists() and parent.samefile(root)
+                       for root in protected)
                 or os.path.lexists(parent / ".git")):
             raise Refusal("archive_overlaps_repository_or_managed_state")
         if parent == path and create and not parent.exists():

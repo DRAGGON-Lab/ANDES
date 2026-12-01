@@ -152,3 +152,48 @@ class ArchiveTest(unittest.TestCase):
         self.archive.remove(self.project, [], expired=True, approval=plan["sha256"])
         with self.assertRaises(Refusal):
             self.archive.admit([child])
+
+    def test_case_alias_of_managed_namespace_refused(self):
+        protected = self.directory.parent / ".andes"
+        protected.mkdir()
+        with self.assertRaises(Refusal):
+            Archive.init(protected.with_name(".AnDeS") / "observations", "live")
+
+    def test_deleting_parent_authority_physically_removes_dependants(self):
+        from observatory.contracts import digest
+
+        categories = ["a31_metadata", "lineage_metadata", "turn_completed"]
+        self.grant = self.archive.grant(self.project, categories, self.time + timedelta(days=2))
+        self.archive.activate(self.project, self.grant["consent_ref"], institutional_pin="a" * 64)
+        ancestry = []
+        endpoints = []
+        records = []
+        for name in ("parent-task", "child-task"):
+            contract, attempt = digest(encode(name)), digest(encode([name, "attempt"]))
+            task = {"task_id": name, "contract_sha256": contract, "attempt_id": "attempt-one",
+                    "attempt_sha256": attempt}
+            name_key = "/".join(task.values())
+            facts = {"project_id": self.project, **task, "source": {"kind": "unknown", "reason": "not_observed"}}
+            self.archive.store_facts(self.project, [
+                ("task_contract", contract, contract, {}),
+                ("binding", name_key, digest(encode(facts)), {**facts, "requires": [contract]}),
+            ], category="a31_metadata")
+            endpoints.append({key: facts[key] for key in ("project_id", "task_id", "contract_sha256")})
+            state = {"kind": "root", "state_id": str(uuid4())}
+            if ancestry:
+                state |= {"kind": "child", "parent": {"project_id": self.project, "state_id": ancestry[-1]}}
+            ancestry.append(state["state_id"])
+            records.append(self.event(task={"kind": "linked", **task}, state=state))
+        parent, child = endpoints
+        relation = {"child": child, "parent": parent, "requires": [item["contract_sha256"] for item in endpoints]}
+        pin = digest(encode(relation))
+        self.archive.store_facts(self.project, [("parent", "parent-authority", pin, relation)], category="lineage_metadata")
+        self.assertEqual(self.archive.admit(records), 2)
+        plan = self.archive.remove(self.project, [], facts=[("parent", "parent-authority")])
+        child = parse_event(records[1])
+        self.assertEqual([row["id"] for row in plan["records"]], [child.key[1]])
+        self.archive.remove(self.project, [], facts=[("parent", "parent-authority")], approval=plan["sha256"])
+        with self.archive.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 1)
+        with self.assertRaises(Refusal):
+            self.archive.admit([records[1]])
