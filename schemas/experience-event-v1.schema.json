@@ -1,0 +1,585 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json",
+  "title": "ANDES Observatory experience event v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "dataset": {"const": "synthetic"},
+    "project_id": {"$ref": "#/$defs/uuid"},
+    "event_id": {"$ref": "#/$defs/uuid"},
+    "collector": {"$ref": "#/$defs/collector"},
+    "policy_sha256": {"$ref": "#/$defs/sha256"},
+    "consent_ref": {"$ref": "#/$defs/uuid"},
+    "access": {"$ref": "#/$defs/access"},
+    "retention_until": {"$ref": "#/$defs/timestamp"},
+    "recorded_at": {"$ref": "#/$defs/timestamp"},
+    "observation_time": {"$ref": "#/$defs/observation_time"},
+    "session_id": {"$ref": "#/$defs/correlation_id"},
+    "turn_id": {"$ref": "#/$defs/correlation_id"},
+    "task": {"$ref": "#/$defs/task"},
+    "source": {"$ref": "#/$defs/source"},
+    "event_type": {"$ref": "#/$defs/event_type"},
+    "provenance": {"enum": ["observed", "inferred", "simulated", "human_feedback"]},
+    "data": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "observed": {"type": "object"},
+        "inferred": {"type": "object"},
+        "simulated": {"type": "object"},
+        "human_feedback": {"type": "object"}
+      },
+      "additionalProperties": false
+    },
+    "state": {"$ref": "#/$defs/state"},
+    "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence_pin"}},
+    "input_sha256": {"$ref": "#/$defs/sha256"},
+    "environment_sha256": {"$ref": "#/$defs/sha256"}
+  },
+  "required": [
+    "schema_version",
+    "dataset",
+    "project_id",
+    "event_id",
+    "collector",
+    "policy_sha256",
+    "consent_ref",
+    "access",
+    "retention_until",
+    "recorded_at",
+    "observation_time",
+    "session_id",
+    "turn_id",
+    "task",
+    "source",
+    "event_type",
+    "provenance",
+    "data"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"provenance": {"const": "observed"}}, "required": ["provenance"]},
+      "then": {"properties": {"data": {"required": ["observed"]}}}
+    },
+    {
+      "if": {"properties": {"provenance": {"const": "inferred"}}, "required": ["provenance"]},
+      "then": {"properties": {"data": {"required": ["inferred"]}}}
+    },
+    {
+      "if": {"properties": {"provenance": {"const": "simulated"}}, "required": ["provenance"]},
+      "then": {"properties": {"data": {"required": ["simulated"]}}}
+    },
+    {
+      "if": {"properties": {"provenance": {"const": "human_feedback"}}, "required": ["provenance"]},
+      "then": {"properties": {"data": {"required": ["human_feedback"]}}}
+    },
+    {
+      "if": {"properties": {"turn_id": {"type": "string"}}, "required": ["turn_id"]},
+      "then": {"properties": {"session_id": {"$ref": "#/$defs/uuid"}}}
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "session_started"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/session_started"}},
+          "session_id": {"$ref": "#/$defs/uuid"},
+          "turn_id": {"type": "null"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "session_ended"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/session_ended"}},
+          "session_id": {"$ref": "#/$defs/uuid"},
+          "turn_id": {"type": "null"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "turn_started"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/turn_started"}},
+          "turn_id": {"$ref": "#/$defs/uuid"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "turn_completed"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/turn_completed"}},
+          "turn_id": {"$ref": "#/$defs/uuid"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "tool_outcome"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/tool_outcome"}},
+          "turn_id": {"$ref": "#/$defs/uuid"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "skill_invoked"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/skill_invoked"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "skill_loaded"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/skill_loaded"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "skill_use_inferred"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["inferred", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/skill_use_inferred"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "interaction_observed"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/interaction_observed"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "human_correction"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["human_feedback", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/human_correction"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "human_approval"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["human_feedback", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/human_approval"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "review_requested"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/review_requested"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "review_result"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/review_result"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "review_resolved"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/review_resolved"}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event_type": {"const": "resource_sample"}}, "required": ["event_type"]},
+      "then": {
+        "properties": {
+          "provenance": {"enum": ["observed", "inferred", "simulated"]},
+          "data": {"additionalProperties": {"$ref": "#/$defs/resource_sample"}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/project_id"
+    },
+    "sha256": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/sha256"
+    },
+    "id": {"$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/task-evidence-v1.schema.json#/$defs/id"},
+    "version": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}(?![\\s\\S])"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z(?![\\s\\S])"
+    },
+    "access": {"enum": ["public", "controlled"]},
+    "collector": {
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/uuid"}, "version": {"$ref": "#/$defs/version"}},
+      "required": ["id", "version"],
+      "additionalProperties": false
+    },
+    "event_type": {
+      "enum": [
+        "session_started",
+        "session_ended",
+        "turn_started",
+        "turn_completed",
+        "tool_outcome",
+        "skill_invoked",
+        "skill_loaded",
+        "skill_use_inferred",
+        "interaction_observed",
+        "human_correction",
+        "human_approval",
+        "review_requested",
+        "review_result",
+        "review_resolved",
+        "resource_sample"
+      ]
+    },
+    "omission": {"enum": ["not_observed", "not_available", "not_applicable", "redacted", "interrupted"]},
+    "correlation_id": {"anyOf": [{"$ref": "#/$defs/uuid"}, {"type": "null"}]},
+    "observation_time": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"at": {"$ref": "#/$defs/timestamp"}},
+          "required": ["at"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"unknown": {"$ref": "#/$defs/omission"}},
+          "required": ["unknown"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "task": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "unlinked"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "linked"},
+            "task_id": {"$ref": "#/$defs/id"},
+            "contract_sha256": {"$ref": "#/$defs/sha256"},
+            "attempt_id": {"$ref": "#/$defs/id"},
+            "attempt_sha256": {"$ref": "#/$defs/sha256"}
+          },
+          "required": ["kind", "task_id", "contract_sha256", "attempt_id", "attempt_sha256"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "source": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/task-evidence-v1.schema.json#/$defs/source",
+      "properties": {"reason": {"$ref": "#/$defs/omission"}}
+    },
+    "evidence_pin": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/key"
+        },
+        "artifact": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/evidence-reference-v1.schema.json#/$defs/artifact"
+        },
+        "locator": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "required": ["key"],
+      "additionalProperties": false
+    },
+    "state_key": {
+      "type": "object",
+      "properties": {"project_id": {"$ref": "#/$defs/uuid"}, "state_id": {"$ref": "#/$defs/uuid"}},
+      "required": ["project_id", "state_id"],
+      "additionalProperties": false
+    },
+    "state": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "root"}, "state_id": {"$ref": "#/$defs/uuid"}},
+          "required": ["kind", "state_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "child"},
+            "state_id": {"$ref": "#/$defs/uuid"},
+            "parent": {"$ref": "#/$defs/state_key"}
+          },
+          "required": ["kind", "state_id", "parent"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "execution_outcome": {"enum": ["succeeded", "failed", "interrupted", "unknown"]},
+    "outcome": {
+      "type": "object",
+      "properties": {"outcome": {"$ref": "#/$defs/execution_outcome"}},
+      "required": ["outcome"],
+      "additionalProperties": false
+    },
+    "skill": {
+      "type": "object",
+      "properties": {"skill_id": {"$ref": "#/$defs/id"}},
+      "required": ["skill_id"],
+      "additionalProperties": false
+    },
+    "grant": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "collector": {"$ref": "#/$defs/collector"},
+        "policy_sha256": {"$ref": "#/$defs/sha256"},
+        "consent_ref": {"$ref": "#/$defs/uuid"},
+        "access": {"$ref": "#/$defs/access"},
+        "retention_until": {"$ref": "#/$defs/timestamp"},
+        "status": {"enum": ["granted", "revoked"]},
+        "event_types": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 15,
+          "if": {"maxItems": 15},
+          "then": {
+            "items": {"$ref": "#/$defs/event_type"},
+            "if": {"items": {"type": "string"}},
+            "then": {"uniqueItems": true}
+          }
+        },
+        "starts_at": {"$ref": "#/$defs/timestamp"},
+        "ends_at": {"$ref": "#/$defs/timestamp"}
+      },
+      "required": [
+        "project_id",
+        "collector",
+        "policy_sha256",
+        "consent_ref",
+        "access",
+        "retention_until",
+        "status",
+        "event_types",
+        "starts_at",
+        "ends_at"
+      ],
+      "additionalProperties": false
+    },
+    "task_binding": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "task_id": {"$ref": "#/$defs/id"},
+        "contract_sha256": {"$ref": "#/$defs/sha256"},
+        "attempt_id": {"$ref": "#/$defs/id"},
+        "attempt_sha256": {"$ref": "#/$defs/sha256"},
+        "source": {"$ref": "#/$defs/source"},
+        "rigour": {"enum": ["L0", "L1", "L2", "L3"]},
+        "learning_mode": {"enum": ["learn", "pair", "delegate"]},
+        "human_accepted": {"type": "boolean"}
+      },
+      "required": ["project_id", "task_id", "contract_sha256", "attempt_id", "attempt_sha256", "source"],
+      "additionalProperties": false
+    },
+    "parent_task": {
+      "type": "object",
+      "properties": {
+        "child": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/task-evidence-v1.schema.json#/$defs/contract_ref"
+        },
+        "parent": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/task-evidence-v1.schema.json#/$defs/contract_ref"
+        }
+      },
+      "required": ["child", "parent"],
+      "additionalProperties": false
+    },
+    "public_approval": {
+      "type": "object",
+      "properties": {"project_id": {"$ref": "#/$defs/uuid"}, "event_sha256": {"$ref": "#/$defs/sha256"}},
+      "required": ["project_id", "event_sha256"],
+      "additionalProperties": false
+    },
+    "validation_context": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "dataset": {"const": "synthetic"},
+        "as_of": {"$ref": "#/$defs/timestamp"},
+        "grants": {"type": "array", "items": {"$ref": "#/$defs/grant"}},
+        "task_bindings": {"type": "array", "items": {"$ref": "#/$defs/task_binding"}},
+        "parent_tasks": {"type": "array", "items": {"$ref": "#/$defs/parent_task"}},
+        "public_approvals": {"type": "array", "items": {"$ref": "#/$defs/public_approval"}}
+      },
+      "required": [
+        "schema_version",
+        "dataset",
+        "as_of",
+        "grants",
+        "task_bindings",
+        "parent_tasks",
+        "public_approvals"
+      ],
+      "additionalProperties": false
+    },
+    "session_started": {
+      "type": "object",
+      "properties": {
+        "runtime": {"enum": ["codex_cli", "codex_desktop", "other"]},
+        "runtime_version": {"$ref": "#/$defs/version"},
+        "model_id": {"$ref": "#/$defs/uuid"}
+      },
+      "required": ["runtime"],
+      "additionalProperties": false
+    },
+    "session_ended": {"$ref": "#/$defs/outcome"},
+    "turn_started": {
+      "type": "object",
+      "properties": {"initiator": {"enum": ["human", "agent", "runtime", "unknown"]}},
+      "required": ["initiator"],
+      "additionalProperties": false
+    },
+    "turn_completed": {"$ref": "#/$defs/outcome"},
+    "tool_outcome": {
+      "type": "object",
+      "properties": {"tool_id": {"$ref": "#/$defs/id"}, "outcome": {"$ref": "#/$defs/execution_outcome"}},
+      "required": ["tool_id", "outcome"],
+      "additionalProperties": false
+    },
+    "skill_invoked": {"$ref": "#/$defs/skill"},
+    "skill_loaded": {"$ref": "#/$defs/skill"},
+    "skill_use_inferred": {
+      "type": "object",
+      "properties": {"skill_id": {"$ref": "#/$defs/id"}, "basis": {"enum": ["tool_metadata", "turn_metadata"]}},
+      "required": ["skill_id", "basis"],
+      "additionalProperties": false
+    },
+    "interaction_observed": {
+      "type": "object",
+      "properties": {"interaction": {"enum": ["human_input", "assistant_output", "system_notice"]}},
+      "required": ["interaction"],
+      "additionalProperties": false
+    },
+    "human_correction": {
+      "type": "object",
+      "properties": {"target": {"enum": ["input", "plan", "action", "output", "scope"]}},
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    "human_approval": {
+      "type": "object",
+      "properties": {"target": {"enum": ["plan", "action", "scope"]}},
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    "review_requested": {
+      "type": "object",
+      "properties": {"review_id": {"$ref": "#/$defs/uuid"}},
+      "required": ["review_id"],
+      "additionalProperties": false
+    },
+    "review_result": {
+      "type": "object",
+      "properties": {
+        "review_id": {"$ref": "#/$defs/uuid"},
+        "outcome": {"enum": ["clear", "findings", "inconclusive", "interrupted"]}
+      },
+      "required": ["review_id", "outcome"],
+      "additionalProperties": false
+    },
+    "review_resolved": {
+      "type": "object",
+      "properties": {
+        "review_id": {"$ref": "#/$defs/uuid"},
+        "outcome": {"enum": ["addressed", "dismissed", "withdrawn"]}
+      },
+      "required": ["review_id", "outcome"],
+      "additionalProperties": false
+    },
+    "resource_sample": {
+      "type": "object",
+      "properties": {
+        "metric": {
+          "enum": [
+            "elapsed_time",
+            "cpu_time",
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "reasoning_tokens",
+            "memory",
+            "bytes_read",
+            "bytes_written",
+            "requests",
+            "tool_calls"
+          ]
+        },
+        "unit": {"enum": ["milliseconds", "tokens", "bytes", "count"]},
+        "scope": {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["project", "session", "turn", "operation"]},
+            "id": {"$ref": "#/$defs/uuid"}
+          },
+          "required": ["kind", "id"],
+          "additionalProperties": false
+        },
+        "semantics": {"enum": ["cumulative", "incremental"]},
+        "measurement": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {"value": {"type": "integer", "minimum": 0}},
+              "required": ["value"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"omission": {"$ref": "#/$defs/omission"}},
+              "required": ["omission"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["metric", "unit", "scope", "semantics", "measurement"],
+      "additionalProperties": false
+    }
+  }
+}
