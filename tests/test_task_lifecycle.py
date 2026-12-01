@@ -162,6 +162,14 @@ class TaskContractLifecycle(unittest.TestCase):
         self.source_file.write_text("modified\n")
         self.refused("propose", "source_inventory_mismatch")
 
+        self.source_file.unlink()
+        self.inventory.write_text(json.dumps([{"path": "implementation/calculation.txt", "deleted": True}]))
+        self.context["source"]["snapshot_sha256"] = digest(self.inventory)
+        self.packet_pin = self.orient()
+        self.refused("propose", "orientation_source_mismatch")
+        self.context["source"]["dirty_state"] = "dirty"
+        self.run_cli("propose")
+
     def test_refuse_conflicting_pinned_guidance_and_self_review(self):
         bindings = self.root / "bindings.json"
         bindings.write_text(json.dumps({"README.md": {"sha256": "a" * 64, "category": "normative"}}))
@@ -171,6 +179,19 @@ class TaskContractLifecycle(unittest.TestCase):
         self.facts("l2")
         self.task["reviewer"] = deepcopy(self.task["owner"])
         self.refused("propose", "reviewer_not_independent")
+
+    def test_truncated_orientation_cannot_conceal_bound_authority_conflicts(self):
+        docs = self.project / "docs"
+        docs.mkdir()
+        for index in range(520):
+            (docs / f"unavailable-{index:03}.md").symlink_to("../README.md")
+        bindings = self.root / "bindings.json"
+        bindings.write_text(json.dumps({"README.md": {"sha256": "a" * 64, "category": "normative"}}))
+        self.packet_pin = self.orient("--bindings", bindings)
+        codes = {item["code"] for item in json.loads(self.packet.read_bytes())["index"]["diagnostics"]}
+        self.assertIn("diagnostic_limit", codes)
+        self.assertNotIn("trust_digest_mismatch", codes)
+        self.refused("propose", "orientation_authority_conflict", additional=("--bindings", bindings))
 
     def test_authority_conflicts_and_unresolved_risk(self):
         self.task["owner"]["id"] = "other"

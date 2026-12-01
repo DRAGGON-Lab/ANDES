@@ -30,7 +30,7 @@ RISK_LEVELS = {
     "high-risk": "L3",
 }
 ORIENTATION_CONFLICTS = {
-    "ambiguous_precedence", "conflicting_bound_declaration", "decision_disposition_missing",
+    "ambiguous_precedence", "conflicting_bound_declaration", "decision_disposition_missing", "diagnostic_limit",
     "trust_digest_mismatch", "trust_source_unavailable",
 }
 ORIENTATION_CONTROLS = {"bindings": "bindings", "validation_context": "orientation_context"}
@@ -54,6 +54,7 @@ def check_inventory(project, raw, expected):
         raise Refusal("invalid_source_inventory")
     previous = ""
     captured = {}
+    missing = []
     for entry in inventory:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             raise Refusal("invalid_source_inventory")
@@ -66,6 +67,7 @@ def check_inventory(project, raw, expected):
             try:
                 project.target(path)
             except FileNotFoundError:
+                missing.append(path)
                 continue
             raise Refusal("source_inventory_mismatch")
         if (entry.keys() != {"path", "sha256"} or not isinstance(entry["sha256"], str)
@@ -81,7 +83,7 @@ def check_inventory(project, raw, expected):
     for path, observed in project.directories.items():
         if project.directory_stamp(path) != observed:
             raise Refusal("source_inventory_mismatch")
-    return captured
+    return captured, missing
 
 
 def check_orientation(args, root, fd, context):
@@ -119,10 +121,10 @@ def check_orientation(args, root, fd, context):
         if not args.source_inventory:
             raise Refusal("source_inventory_required")
         project = Project(fd)
-        extra = check_inventory(project, external_read(args.source_inventory, info, MAX_RECORD_BYTES),
-                                snapshot)
-        if git["kind"] == "git" and extra:
-            git = git_observation(fd, root, {**captured, **extra})
+        raw_inventory = external_read(args.source_inventory, info, MAX_RECORD_BYTES)
+        extra, missing = check_inventory(project, raw_inventory, snapshot)
+        if git["kind"] == "git":
+            git = git_observation(fd, root, {**captured, **extra}, missing=missing)
     elif args.source_inventory:
         raise Refusal("source_inventory_unpinned")
     if observe_source(expected, git, snapshot, ()) != "matched":
