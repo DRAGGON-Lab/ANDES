@@ -260,6 +260,18 @@ class ExperienceTests(unittest.TestCase):
         self.grant["event_types"] = ["turn_completed", "turn_completed"]
         self.assert_refused(self.invoke([self.observed]), "invalid_context")
 
+    def test_nested_malformed_categories_refuse_with_json(self):
+        def nested(value):
+            for _ in range(500):
+                value = {"nested": value}
+            return value
+
+        context_path = self.root / "nested-context.json"
+        self.grant["event_types"] = [nested(0), nested(1)]
+        context_path.write_text(json.dumps(self.context, separators=(",", ":")), encoding="utf-8")
+        self.assert_refused(self.run_cli("validate", "--context", context_path, FIXTURES / "observed.json"),
+                            "invalid_context")
+
     def test_evidence_metadata_is_not_dereferenced_or_exported_with_locators(self):
         self.observed["evidence"] = [
             {"key": {"project_id": OTHER_PROJECT, "evidence_sha256": fingerprint(b"evidence")},

@@ -73,12 +73,16 @@ def structure_errors(record, label, validator, fields):
     if isinstance(record, dict) and record.get("dataset") == "live":
         return {("live_dataset_refused", f"{label}/dataset")}
     errors = set()
-    for error in validator.iter_errors(record):
-        # Emit only schema-known first-level locations. Untrusted keys and
-        # array indices never become part of diagnostics.
-        field = next(iter(error.absolute_path), None)
-        location = f"{label}/{field}" if field in fields else label
-        errors.add((f"invalid_{label}", location))
+    try:
+        for error in validator.iter_errors(record):
+            # Emit only schema-known first-level locations. Untrusted keys and
+            # array indices never become part of diagnostics.
+            field = next(iter(error.absolute_path), None)
+            location = f"{label}/{field}" if field in fields else label
+            errors.add((f"invalid_{label}", location))
+    except RecursionError:
+        # Overnested invalid input can exhaust a validator's error formatter.
+        return {(f"invalid_{label}", label)}
     return errors
 
 

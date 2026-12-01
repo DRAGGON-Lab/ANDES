@@ -378,7 +378,11 @@
           "minItems": 1,
           "maxItems": 15,
           "if": {"maxItems": 15},
-          "then": {"items": {"$ref": "#/$defs/event_type"}, "uniqueItems": true}
+          "then": {
+            "items": {"$ref": "#/$defs/event_type"},
+            "if": {"items": {"type": "string"}},
+            "then": {"uniqueItems": true}
+          }
         },
         "starts_at": {"$ref": "#/$defs/timestamp"},
         "ends_at": {"$ref": "#/$defs/timestamp"}
