@@ -375,9 +375,10 @@
         "status": {"enum": ["granted", "revoked"]},
         "event_types": {
           "type": "array",
-          "items": {"$ref": "#/$defs/event_type"},
           "minItems": 1,
-          "uniqueItems": true
+          "maxItems": 15,
+          "if": {"maxItems": 15},
+          "then": {"items": {"$ref": "#/$defs/event_type"}, "uniqueItems": true}
         },
         "starts_at": {"$ref": "#/$defs/timestamp"},
         "ends_at": {"$ref": "#/$defs/timestamp"}

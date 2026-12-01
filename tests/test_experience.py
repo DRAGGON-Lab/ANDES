@@ -55,9 +55,9 @@ class ExperienceTests(unittest.TestCase):
         context_path.write_bytes(context if isinstance(context, bytes) else exact_bytes(context))
         return self.run_cli(command, "--context", context_path, *paths)
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, timeout=20):
         result = subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=self.root,
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.stderr, "")
         return result.returncode, json.loads(result.stdout)
 
@@ -250,6 +250,16 @@ class ExperienceTests(unittest.TestCase):
         self.context["grants"].append(dict(self.grant, status="revoked"))
         self.assert_refused(self.invoke([self.observed]), "consent_ambiguous")
 
+    def test_consent_category_arrays_reject_excess_and_duplicates(self):
+        context_path = self.root / "malformed-context.json"
+        self.grant["event_types"] = [{"unexpected": index} for index in range(5000)]
+        context_path.write_bytes(exact_bytes(self.context))
+        event_path = FIXTURES / "observed.json"
+        self.assert_refused(self.run_cli("validate", "--context", context_path, event_path, timeout=4),
+                            "invalid_context")
+        self.grant["event_types"] = ["turn_completed", "turn_completed"]
+        self.assert_refused(self.invoke([self.observed]), "invalid_context")
+
     def test_evidence_metadata_is_not_dereferenced_or_exported_with_locators(self):
         self.observed["evidence"] = [
             {"key": {"project_id": OTHER_PROJECT, "evidence_sha256": fingerprint(b"evidence")},
@@ -282,6 +292,17 @@ class ExperienceTests(unittest.TestCase):
         report = self.invoke([bad_key])
         self.assert_refused(report, "event_input_invalid")
         self.assertNotIn(private_canary, str(report))
+
+    def test_public_export_refuses_token_shaped_identifiers(self):
+        canaries = ("github_pat_" + "a" * 22 + "_" + "b" * 59, "npm_" + "a" * 36)
+        for index, canary in enumerate(canaries):
+            with self.subTest(case=index):
+                event = dict(self.observed, event_type="skill_invoked",
+                             data={"observed": {"skill_id": "fixture." + canary}})
+                self.assert_valid(event)
+                report = self.invoke([event], command="check-public-export", approve=True)
+                self.assert_refused(report, "export_secret_detected", "eligible")
+                self.assertNotIn(canary, str(report))
 
     def test_bounds_nonregular_inputs_and_argument_errors(self):
         event = exact_bytes(self.observed)

@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 
 from detect_secrets.core.log import log as scanner_log
@@ -37,6 +38,10 @@ EVENT_VALIDATOR = StrictValidator(SCHEMA, registry=LOCAL_SCHEMAS, format_checker
 CONTEXT_VALIDATOR = StrictValidator({"$ref": SCHEMA["$id"] + "#/$defs/validation_context"},
                                     registry=LOCAL_SCHEMAS, format_checker=FORMAT)
 GRANT_FIELDS = ("collector", "policy_sha256", "access", "retention_until")
+# These credential prefixes fit the A3.1 identifier grammar. The locked
+# scanner's GitHub pattern covers classic tokens and its npm coverage expects
+# assignment syntax. Deny these shapes in arbitrary metadata positions.
+SUPPLEMENTAL_PATTERN = re.compile(r"(?:github_pat_|npm_)[a-z0-9_]{16,}", re.IGNORECASE)
 RESOURCE_UNITS = {
     "elapsed_time": "milliseconds", "cpu_time": "milliseconds",
     "input_tokens": "tokens", "output_tokens": "tokens", "cached_input_tokens": "tokens",
@@ -248,7 +253,8 @@ def check_public_export(records, context, errors):
                 plugins = get_plugins()
                 for _, event in records:
                     decoded = json.dumps(event, ensure_ascii=False)
-                    if any(any(plugin.analyze_string(decoded)) for plugin in plugins):
+                    if (SUPPLEMENTAL_PATTERN.search(decoded)
+                            or any(any(plugin.analyze_string(decoded)) for plugin in plugins)):
                         errors.add(("export_secret_detected", "event"))
         except Exception:
             errors.add(("export_secret_scan_failed", "event"))

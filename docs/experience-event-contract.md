@@ -99,8 +99,8 @@ supplied metadata and creates no records or collection state.
 Public eligibility additionally requires public access and explicitly approved
 `(project_id, event_sha256)` for every event in the supplied batch. Evidence
 locators are ineligible for public export. The checker screens decoded
-metadata using the existing locked offline pattern detectors with no
-allowlists. Closed payloads exclude transcripts, prompts, raw tool input or
+metadata using the locked offline pattern detectors and a supplemental credential
+prefix check. Neither uses allowlists. Closed payloads exclude transcripts, prompts, raw tool input or
 output and arbitrary keys. The caller must still review the exact bytes for
 confidential data that fits permitted identifiers or fingerprints. The result
 reports eligibility only.
