@@ -1,0 +1,233 @@
+"""Exercise the offline contract lifecycle with separate operator and producer data."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURES = REPO / "tests/fixtures/task-evidence"
+CLI = REPO / "scripts/task_lifecycle.py"
+ORIENT = REPO / "scripts/orient_project.py"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class TaskContractLifecycle(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.project = self.root / "source"
+        self.project.mkdir()
+        self.store = self.root / "records"
+        self.store.mkdir(mode=0o700)
+        (self.project / "README.md").write_text("# Synthetic component\n")
+        self.source_file = self.project / "implementation/calculation.txt"
+        self.source_file.parent.mkdir()
+        self.source_file.write_text("example\n")
+        self.inventory = self.root / "source-inventory.json"
+        self.inventory.write_text(json.dumps([{"path": "implementation/calculation.txt", "sha256": digest(self.source_file)}]))
+        self.packet = self.root / "orientation.json"
+        self.operator = self.root / "operator.json"
+        self.facts_path = self.root / "facts.json"
+        self.candidate = self.root / "candidate.json"
+        self.context = json.loads((FIXTURES / "l1-caller-context.json").read_bytes())
+        self.context["contract_sha256"] = "0" * 64
+        self.context["checks"] = {}
+        self.context["minimum_rigour"] = "L0"
+        self.context.pop("handoff_approval")
+        self.context["source"] = {"kind": "snapshot", "snapshot_sha256": digest(self.inventory)}
+        self.packet_pin = self.orient()
+        self.facts("l1")
+
+    def orient(self, *extra):
+        identity = self.context["source"]
+        snapshot_args = (["--snapshot-sha256", identity["snapshot_sha256"]] if
+                         "snapshot_sha256" in identity else [])
+        packet = subprocess.run(
+            [sys.executable, "-B", str(ORIENT), "index", "--project", str(self.project),
+             "--project-id", self.context["project_id"], *snapshot_args, *map(str, extra)],
+            capture_output=True, check=True, timeout=15)
+        self.packet.write_bytes(packet.stdout)
+        return digest(self.packet)
+
+    def facts(self, level):
+        task = json.loads((FIXTURES / f"{level}-contract.json").read_bytes())
+        for field in ("kind", "schema_version", "rigour", "source"):
+            del task[field]
+        task["inputs"] = deepcopy(self.context["inputs"])
+        self.task = task
+        self.risks = [{"l1": "bounded-engineering", "l2": "consequential-interface",
+                       "l3": "central-scientific-claim"}[level]]
+        self.requested = "L0"
+
+    def run_cli(self, step, *, code=0, additional=()):
+        self.operator.write_text(json.dumps(self.context))
+        self.facts_path.write_text(json.dumps({"risks": self.risks, "requested_rigour": self.requested,
+                                              "task": self.task}))
+        step_args = ["--output", self.candidate] if step == "propose" else ["--candidate", self.candidate]
+        inventory = ["--source-inventory", str(self.inventory)] if "snapshot_sha256" in self.context["source"] else []
+        result = subprocess.run(
+            [sys.executable, "-B", str(CLI), step, "--project", str(self.project),
+             "--orientation", str(self.packet), "--orientation-sha256", self.packet_pin,
+             "--context", str(self.operator), "--facts", str(self.facts_path),
+             *inventory, "--store", str(self.store),
+             *map(str, step_args + list(additional))],
+            capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def refused(self, command, reason, **options):
+        result = self.run_cli(command, code=1, **options)
+        self.assertIn(reason, {item["code"] for item in result["diagnostics"]})
+        return result
+
+    def test_propose_and_freeze_all_four_risk_floors(self):
+        for level in ("L0", "L1", "L2", "L3"):
+            with self.subTest(level=level):
+                self.facts("l1" if level == "L0" else level.lower())
+                if level == "L0":
+                    self.risks = ["disposable-exploration"]
+                    self.task["criteria"] = []
+                result = self.run_cli("propose")
+                raw = self.candidate.read_bytes()
+                contract = json.loads(raw)
+                self.assertEqual(contract["rigour"], {"requested": "L0", "required": level})
+                self.assertEqual(result["routing"]["risk_floor"], level)
+                self.assertEqual(result["contract_sha256"], digest(self.candidate))
+                self.context["contract_sha256"] = digest(self.candidate)
+                self.assertEqual(self.run_cli("freeze")["status"], "frozen")
+                self.assertEqual((self.store / (digest(self.candidate) + ".json")).read_bytes(), raw)
+                self.candidate.unlink()
+
+    def test_highest_requested_caller_and_prior_required_levels(self):
+        self.facts("l2")
+        self.risks = ["bounded-engineering"]
+        self.requested = "L2"
+        self.assertEqual(self.run_cli("propose")["routing"]["required"], "L2")
+        self.candidate.unlink()
+        self.requested = "L0"
+        self.context["minimum_rigour"] = "L2"
+        self.assertEqual(self.run_cli("propose")["routing"]["required"], "L2")
+        prior_sha = digest(self.candidate)
+        self.context["contract_sha256"] = prior_sha
+        self.run_cli("freeze")
+        self.context["previous_contract_sha256"] = prior_sha
+        self.context["minimum_rigour"] = "L0"
+        self.candidate.unlink()
+        self.assertEqual(self.run_cli("propose")["routing"]["required"], "L2")
+
+    def test_refuse_stale_orientation_and_out_of_index_snapshot_changes(self):
+        # calculation.txt is covered by the explicit snapshot, not orientation discovery.
+        self.assertNotIn("implementation/calculation.txt", {item["path"] for item in json.loads(self.packet.read_bytes())
+                                          ["index"]["sources"]})
+        self.source_file.write_text("different bytes\n")
+        self.refused("propose", "source_inventory_mismatch")
+        self.source_file.write_text("example\n")
+        (self.project / "README.md").write_text("# Changed guidance\n")
+        self.refused("propose", "stale_orientation")
+        self.assertFalse(self.candidate.exists())
+
+    def test_git_source_and_project_pins_are_independent_of_task_facts(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", self.project, *args], check=True,
+                                  capture_output=True, text=True, timeout=15).stdout.strip()
+
+        git("init")
+        git("add", "--", "README.md", "implementation/calculation.txt")
+        git("-c", "user.name=Synthetic", "-c", "user.email=fixture@example.invalid",
+            "commit", "-m", "Synthetic fixture")
+        commit = git("rev-parse", "HEAD")
+        self.context["source"] = {"kind": "git", "commit": commit, "dirty_state": "clean"}
+        self.packet_pin = self.orient()
+        self.context["source"]["commit"] = "a" * 40
+        self.refused("propose", "orientation_source_mismatch")
+        self.context["source"]["commit"] = commit
+        project_id = self.context["project_id"]
+        self.context["project_id"] = "97f7b965-2f18-4eec-b29e-b73aba380af4"
+        self.refused("propose", "project_id_mismatch")
+        self.context["project_id"] = project_id
+        self.run_cli("propose")
+        self.candidate.unlink()
+
+        # A snapshot adds byte coverage for implementation outside the index.
+        self.context["source"]["snapshot_sha256"] = digest(self.inventory)
+        self.packet_pin = self.orient()
+        self.source_file.write_text("modified\n")
+        self.refused("propose", "source_inventory_mismatch")
+
+    def test_refuse_conflicting_pinned_guidance_and_self_review(self):
+        bindings = self.root / "bindings.json"
+        bindings.write_text(json.dumps({"README.md": {"sha256": "a" * 64, "category": "normative"}}))
+        self.packet_pin = self.orient("--bindings", bindings)
+        self.refused("propose", "orientation_authority_conflict", additional=("--bindings", bindings))
+        self.packet_pin = self.orient()
+        self.facts("l2")
+        self.task["reviewer"] = deepcopy(self.task["owner"])
+        self.refused("propose", "reviewer_not_independent")
+
+    def test_authority_conflicts_and_unresolved_risk(self):
+        self.task["owner"]["id"] = "other"
+        self.refused("propose", "owner_mismatch")
+        self.task["owner"]["id"] = self.context["owner"]["id"]
+        self.task["grant"]["scope"]["write_paths"].append("other")
+        self.refused("propose", "unauthorized_contract_scope")
+        self.facts("l1")
+        self.task["inputs"] = {}
+        self.refused("propose", "frozen_input_mismatch")
+        self.facts("l1")
+        self.risks.append("unresolved-consequential-risk")
+        self.refused("propose", "unresolved_risk")
+
+    def test_exact_packet_control_and_candidate_bytes(self):
+        bindings = self.root / "bindings.json"
+        bindings.write_text("{}")
+        self.packet_pin = self.orient("--bindings", bindings)
+        self.refused("propose", "orientation_control_mismatch")
+        self.run_cli("propose", additional=("--bindings", bindings))
+        self.context["contract_sha256"] = digest(self.candidate)
+        self.candidate.write_bytes(self.candidate.read_bytes() + b" ")
+        self.refused("freeze", "contract_pin_mismatch", additional=("--bindings", bindings))
+        self.context["contract_sha256"] = digest(self.candidate)
+        bindings.write_text("{ }\n")
+        self.refused("freeze", "orientation_control_mismatch", additional=("--bindings", bindings))
+        self.packet.write_bytes(self.packet.read_bytes() + b" ")
+        self.refused("freeze", "orientation_pin_mismatch", additional=("--bindings", bindings))
+
+    def test_revision_requires_dual_approval_and_preserves_hard_gates(self):
+        self.run_cli("propose")
+        prior_sha = digest(self.candidate)
+        original = self.candidate.read_bytes()
+        self.context["contract_sha256"] = prior_sha
+        self.run_cli("freeze")
+        self.context["previous_contract_sha256"] = prior_sha
+        self.candidate.unlink()
+        criteria = deepcopy(self.task["criteria"])
+        self.task["criteria"][0]["gate"] = "soft"
+        self.refused("propose", "hard_gate_weakened")
+        self.task["criteria"] = criteria
+        self.context["inputs"]["fixture"] = "2" * 64
+        self.task["inputs"]["fixture"] = "2" * 64
+        self.run_cli("propose")
+        new_sha = digest(self.candidate)
+        self.context["contract_sha256"] = new_sha
+        self.assertEqual(json.loads(self.candidate.read_bytes())["supersedes"], prior_sha)
+        self.refused("freeze", "revision_approval_required")
+        self.context["revision_approval"] = {"prior_sha256": prior_sha, "new_sha256": "1" * 64,
+                                             "provenance": "Independent synthetic approval."}
+        self.refused("freeze", "revision_approval_required")
+        self.context["revision_approval"]["new_sha256"] = new_sha
+        self.run_cli("freeze")
+        self.run_cli("freeze")  # Reapplying the same exact pin preserves both records.
+        self.assertEqual((self.store / (prior_sha + ".json")).read_bytes(), original)
+        self.assertEqual(digest(self.store / (new_sha + ".json")), new_sha)
+
+
+if __name__ == "__main__":
+    unittest.main()
