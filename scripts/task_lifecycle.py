@@ -1,4 +1,4 @@
-"""Propose and freeze project-owned ANDES task contracts offline."""
+"""Manage project-owned ANDES task contracts and observations offline."""
 import sys
 
 sys.dont_write_bytecode = True
@@ -16,6 +16,7 @@ from orientation_paths import (
 )
 from orientation_records import observe_source
 from resolve_release import parse_json
+from task_capture import captured_records, record_observation
 from validate_task_evidence import (
     CurrentValidation, LIFECYCLE, MAX_RECORD_BYTES, RIGOUR, criteria_by_id, structural_errors,
     task_key,
@@ -117,6 +118,7 @@ def check_orientation(args, root, fd, context):
     if observations.get("caller_snapshot_sha256") != snapshot:
         raise Refusal("orientation_source_mismatch")
     git = observations["git"]
+    extra = {}
     if snapshot:
         if not args.source_inventory:
             raise Refusal("source_inventory_required")
@@ -129,19 +131,24 @@ def check_orientation(args, root, fd, context):
         raise Refusal("source_inventory_unpinned")
     if observe_source(expected, git, snapshot, ()) != "matched":
         raise Refusal("orientation_source_mismatch")
+    return set(captured) | set(extra)
+
+
+def load_frozen(store, pin, role):
+    try:
+        raw, _ = read_regular(store, pin + ".json", MAX_RECORD_BYTES, "record_size_limit")
+    except FileNotFoundError:
+        raise Refusal("unresolved_" + role) from None
+    if digest(raw) != pin:
+        raise Refusal(role + "_pin_mismatch")
+    return load_record(raw, "task_contract")
 
 
 def load_prior(store, context):
     pin = context["previous_contract_sha256"]
     if pin is None:
         return None
-    try:
-        raw, _ = read_regular(store, pin + ".json", MAX_RECORD_BYTES, "record_size_limit")
-    except FileNotFoundError:
-        raise Refusal("unresolved_predecessor") from None
-    if digest(raw) != pin:
-        raise Refusal("predecessor_pin_mismatch")
-    prior = load_record(raw, "task_contract")
+    prior = load_frozen(store, pin, "predecessor")
     if task_key(prior) != task_key(context):
         raise Refusal("predecessor_task_mismatch")
     return prior
@@ -210,11 +217,7 @@ def contract_diagnostics(contract, context, prior, *, propose=False):
     return [item for item in validation.errors if item["code"] not in deferred]
 
 
-def run(args, root, fd, store):
-    info = os.fstat(fd)
-    context = load_record(external_read(args.context, info, MAX_RECORD_BYTES), "validation_context")
-    check_orientation(args, root, fd, context)
-    prior = load_prior(store, context)
+def run_contract(args, info, store, context, prior):
     facts = parse_json(external_read(args.facts, info, MAX_RECORD_BYTES), "task facts")
     contract, routing = compile_contract(facts, context, prior, args.scope)
     proposing = args.command == "propose"
@@ -244,12 +247,54 @@ def run(args, root, fd, store):
     return {"status": "proposed" if proposing else "frozen", "contract_sha256": pin, "routing": routing}
 
 
+def current_contract(store, context, prior, scope):
+    contract = load_frozen(store, context["contract_sha256"], "contract")
+    if task_key(contract) != task_key(context):
+        raise Refusal("task_identity_mismatch")
+    for path in contract["grant"]["scope"]["write_paths"]:
+        relative(path)
+        if scope != "." and path != scope and not path.startswith(scope + "/"):
+            raise Refusal("unauthorized_contract_scope")
+    if prior:
+        preserve_hard_gates(prior, contract)
+    return contract
+
+
+def run(args, root, fd, store):
+    info = os.fstat(fd)
+    context_raw = external_read(args.context, info, MAX_RECORD_BYTES)
+    context = load_record(context_raw, "validation_context")
+    sources = check_orientation(args, root, fd, context)
+    prior = load_prior(store, context)
+    if args.command in {"propose", "freeze"}:
+        return run_contract(args, info, store, context, prior)
+
+    contract = current_contract(store, context, prior, args.scope)
+    errors = contract_diagnostics(contract, context, prior)
+    if errors:
+        return {"status": "blocked", "diagnostics": errors}
+    if args.command == "capture":
+        approval = parse_json(external_read(args.approval, info, MAX_RECORD_BYTES), "measurement approval")
+        return captured_records(approval, context, digest(context_raw), contract, root, fd, store, sources)
+    attempt_raw = external_read(args.attempt, info, MAX_RECORD_BYTES)
+    receipt_raw = external_read(args.receipt, info, MAX_RECORD_BYTES)
+    attempt = load_record(attempt_raw, "attempt")
+    receipt = load_record(receipt_raw, "evidence_receipt")
+    return record_observation(store, contract, context, attempt, attempt_raw, receipt, receipt_raw, {})
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command, file_option in (("propose", "--output"), ("freeze", "--candidate")):
+    required = {
+        "propose": ("--facts", "--output"),
+        "freeze": ("--facts", "--candidate"),
+        "capture": ("--approval",),
+        "record": ("--attempt", "--receipt"),
+    }
+    for command, inputs in required.items():
         step = commands.add_parser(command, allow_abbrev=False)
-        for field in ("--project", "--orientation", "--context", "--facts", "--store", file_option):
+        for field in ("--project", "--orientation", "--context", "--store", *inputs):
             step.add_argument(field, type=Path, required=True)
         step.add_argument("--orientation-sha256", required=True)
         step.add_argument("--scope", default=".")

@@ -37,6 +37,25 @@ The proposal writes a new candidate file and reports its exact byte digest. Free
 
 For revisions, present the accepted predecessor in that store under its digest. The new candidate links to it through `supersedes`. Preserve existing hard criteria, conditions and named checks and any required human gate. To freeze a protected change, supply the v1 `revision_approval` with both exact digests and provenance. Prior records remain available for replay.
 
+## Capture one authorized observation
+
+Supply the current project and orientation inputs described above, the current v1 context, and the private store. The context must pin a frozen contract. `capture --approval FILE` takes a separate operator-owned JSON object with these fields.
+
+| Field | Value |
+| --- | --- |
+| `context_sha256` | SHA-256 of the exact current context bytes |
+| `origin`, `checkout` | Absolute physical paths to the original project and its separate execution checkout |
+| `check_id` | The contract's named measurement |
+| `argv`, `executable_sha256` | Argument list with an absolute executable path and its exact byte digest |
+| `scope` | The subset of the frozen grant for this command, with `permissions: ["local-test"]` and a positive `limits.wall_seconds` |
+| `artifacts` | Optional map from output IDs to selected file paths in the command's write scope |
+
+Orient the isolated checkout before capture. The host profile permits reads of admitted source files, the selected executable and system runtime resources. The selected write scope permits named regular files or new file paths under existing directories. Keep sensitive inputs outside the checkout and supply their independent digests. Network access and subprocess creation are denied in the command. The current backend uses macOS host containment. If the host cannot enforce the profile, record `not_run` with the reason. The subprocess receives a fixed local environment and exact argv.
+
+A successful capture publishes a fresh owner-only bundle under the attempt ID. It contains the v1 attempt and receipt, bounded stdout and stderr, an environment record, and fresh selected outputs. Output limits are disclosed in the receipt. An unavailable or unchanged selected output turns an otherwise successful command into a partial observation. Timeout and interruption stop the process group and retain the observations available at that point. An outcome of `failed`, `timed_out`, `interrupted`, `partial`, or `not_run` can still result in a successful record publication. Read the reported outcome to distinguish them.
+
+Use `record --attempt FILE --receipt FILE` to preserve explicitly supplied v1 review, human attestation, or measurement omission bytes. Supply the current context separately. The receipt must pin the attempt and match its declared contract check. Publishing a review records the observation. Independence and evidence credit are assessed during verification.
+
 ## Verification
 
 ```sh

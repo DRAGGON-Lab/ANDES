@@ -2,10 +2,13 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -248,6 +251,226 @@ class TaskContractLifecycle(unittest.TestCase):
         self.run_cli("freeze")  # Reapplying the same exact pin preserves both records.
         self.assertEqual((self.store / (prior_sha + ".json")).read_bytes(), original)
         self.assertEqual(digest(self.store / (new_sha + ".json")), new_sha)
+
+    def prepare_capture(self, check_id="smoke", command=("/usr/bin/true",), seconds=3,
+                        write_paths=(), artifacts=None):
+        if not Path(command[0]).is_file():
+            self.skipTest("Synthetic executable is unavailable on this host")
+        self.origin = self.root / "original"
+        self.origin.mkdir(exist_ok=True)
+        self.task["grant"]["scope"]["write_paths"] = list(write_paths)
+        self.context["execution_grant"]["scope"]["write_paths"] = list(write_paths)
+        if not self.candidate.exists():
+            self.run_cli("propose")
+            self.context["contract_sha256"] = digest(self.candidate)
+            self.run_cli("freeze")
+        self.approval_path = self.root / "measurement.json"
+        self.approval = {
+            "context_sha256": digest(self.operator), "checkout": str(self.project),
+            "origin": str(self.origin), "check_id": check_id, "argv": list(command),
+            "executable_sha256": digest(Path(command[0])),
+            "scope": {"write_paths": list(write_paths), "limits": {"wall_seconds": seconds},
+                      "permissions": ["local-test"]},
+        }
+        if artifacts is not None:
+            self.approval["artifacts"] = artifacts
+
+    def evidence_cli(self, action, *flags):
+        return [sys.executable, "-B", str(CLI), action, "--project", str(self.project),
+                "--orientation", str(self.packet), "--orientation-sha256", self.packet_pin,
+                "--context", str(self.operator), "--source-inventory", str(self.inventory),
+                "--store", str(self.store), *map(str, flags)]
+
+    def capture_argv(self):
+        self.approval_path.write_text(json.dumps(self.approval))
+        return self.evidence_cli("capture", "--approval", self.approval_path)
+
+    def capture(self):
+        result = subprocess.run(self.capture_argv(), capture_output=True, timeout=18)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        report = json.loads(result.stdout)
+        bundle = self.store / report["attempt_id"]
+        attempt = json.loads((bundle / "attempt.json").read_bytes())
+        receipt = json.loads((bundle / "receipt.json").read_bytes())
+        self.assertEqual(report["attempt_sha256"], digest(bundle / "attempt.json"))
+        self.assertEqual(report["receipt_sha256"], digest(bundle / "receipt.json"))
+        self.assertEqual(receipt["attempt_sha256"], report["attempt_sha256"])
+        self.assertEqual(attempt["outcome"], receipt["outcome"])
+        return report, receipt, bundle
+
+    def require_containment(self, report, receipt):
+        if report["outcome"] == "not_run":
+            self.assertIn("containment", receipt["omission_reason"])
+            self.skipTest("Host containment is unavailable in this test environment")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
+    def test_approved_capture_success_failure_timeout_and_fresh_retries(self):
+        self.prepare_capture(command=("/usr/bin/awk", 'BEGIN { print "measurement" }'))
+        first, receipt, bundle = self.capture()
+        self.require_containment(first, receipt)
+        self.assertEqual(first["outcome"], "succeeded")
+        self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual(json.loads(receipt["method"]), self.approval["argv"])
+        self.assertEqual(receipt["environment"]["sha256"], digest(bundle / "environment.json"))
+        self.assertEqual((bundle / "stdout.log").read_bytes(), b"measurement\n")
+
+        self.approval["argv"][1] = 'BEGIN { for (i=0; i<100000; i++) printf "x" }'
+        bounded, receipt, bundle = self.capture()
+        self.assertEqual(bounded["outcome"], "succeeded")
+        self.assertEqual((bundle / "stdout.log").stat().st_size, 64 * 1024)
+        self.assertTrue(any("capture limit" in item for item in receipt["limitations"]))
+
+        self.approval["argv"][1] = "BEGIN {exit 7}"
+        failed, receipt, _ = self.capture()
+        self.assertEqual((failed["outcome"], receipt["exit_code"]), ("failed", 7))
+
+        executable = Path("/bin/sleep")
+        self.approval["argv"] = [str(executable), "8"]
+        self.approval["executable_sha256"] = digest(executable)
+        self.approval["scope"]["limits"]["wall_seconds"] = 1
+        timed_out, receipt, _ = self.capture()
+        self.assertEqual(timed_out["outcome"], "timed_out")
+        self.assertLess(receipt["exit_code"], 0)
+        self.assertEqual(len({report["attempt_id"] for report in (first, failed, timed_out)}), 3)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
+    def test_command_diagnostics_never_relabel_an_executed_failure(self):
+        fake = 'BEGIN { print "sandbox-exec: sandbox_apply: synthetic" > "/dev/stderr"; exit 71 }'
+        self.prepare_capture(command=("/usr/bin/awk", fake))
+        control = self.approval["argv"][1]
+        self.approval["argv"][1] = 'BEGIN { print "control" }'
+        report, receipt, _ = self.capture()
+        self.require_containment(report, receipt)
+        self.approval["argv"][1] = control
+        report, receipt, bundle = self.capture()
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(receipt["exit_code"], 71)
+        self.assertIn(b"sandbox-exec: sandbox_apply: synthetic", (bundle / "stderr.log").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
+    def test_artifact_selection_and_host_write_scope(self):
+        (self.project / "out").mkdir()
+        self.packet_pin = self.orient()
+        self.prepare_capture(command=("/usr/bin/awk", 'BEGIN { print "result" > "out/result.txt" }'),
+                             write_paths=("out/result.txt",), artifacts={"result": "out/result.txt"})
+        report, receipt, bundle = self.capture()
+        self.require_containment(report, receipt)
+        self.assertEqual(report["outcome"], "succeeded")
+        self.assertEqual((bundle / "result.artifact").read_bytes(), b"result\n")
+        self.assertIn({"id": "result", "type": "artifact", "sha256": digest(bundle / "result.artifact")},
+                      receipt["outputs"])
+
+        # Reorient after the authorized write. Its destination is the only writable site.
+        self.packet_pin = self.orient()
+        self.approval["argv"][1] = 'BEGIN { print "did not create an artifact" }'
+        partial, receipt, bundle = self.capture()
+        self.assertEqual(partial["outcome"], "partial")
+        self.assertFalse((bundle / "result.artifact").exists())
+        self.assertTrue(any("unchanged" in item for item in receipt["limitations"]))
+        sibling = self.origin / "forbidden.txt"
+        self.approval["argv"][1] = f'BEGIN {{ print "blocked" > "{sibling}" }}'
+        failed, _, _ = self.capture()
+        self.assertEqual(failed["outcome"], "failed")
+        self.assertFalse(sibling.exists())
+        sibling.write_text("private-canary\n")
+        cat = Path("/bin/cat")
+        self.approval["argv"] = [str(cat), str(sibling)]
+        self.approval["executable_sha256"] = digest(cat)
+        failed, _, bundle = self.capture()
+        self.assertEqual(failed["outcome"], "failed")
+        self.assertEqual((bundle / "stdout.log").read_bytes(), b"")
+        self.assertEqual(sibling.read_text(), "private-canary\n")
+
+        target = self.project / "out/result.txt"
+        target.unlink()
+        self.packet_pin = self.orient()
+        # The system /bin/ln has multiple links on macOS. Pin a standalone fixture copy.
+        link = self.root / "fixture-ln"
+        link.write_bytes(Path("/bin/ln").read_bytes())
+        link.chmod(0o700)
+        self.approval["argv"] = [str(link), str(sibling), str(target)]
+        self.approval["executable_sha256"] = digest(link)
+        failed, _, _ = self.capture()
+        self.assertEqual(failed["outcome"], "failed")
+        self.assertFalse(target.exists())
+        self.assertEqual(sibling.read_text(), "private-canary\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
+    def test_interrupted_capture_and_process_group_cleanup(self):
+        self.prepare_capture(command=("/bin/sleep", "12"), seconds=10)
+        probe_executable = Path("/usr/bin/true")
+        self.approval["argv"] = [str(probe_executable)]
+        self.approval["executable_sha256"] = digest(probe_executable)
+        baseline, receipt, _ = self.capture()
+        self.require_containment(baseline, receipt)
+        executable = Path("/bin/sleep")
+        self.approval["argv"] = [str(executable), "12"]
+        self.approval["executable_sha256"] = digest(executable)
+
+        with subprocess.Popen(self.capture_argv(), stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            deadline = time.monotonic() + 5
+            child = None
+            try:
+                while time.monotonic() < deadline and child is None:
+                    listed = subprocess.run(["/bin/ps", "-ax", "-o", "pid=,ppid=,comm="],
+                                            capture_output=True, text=True, check=True, timeout=2)
+                    for row in listed.stdout.splitlines():
+                        pid, parent, *command = row.split()
+                        if parent == str(process.pid) and "sleep" in " ".join(command):
+                            child = int(pid)
+                            break
+                    time.sleep(0.02)
+                self.assertIsNotNone(child, "Approved sleep never became active")
+                process.send_signal(signal.SIGTERM)
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 0, stderr)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.communicate(timeout=5)
+        report = json.loads(stdout)
+        self.assertEqual(report["outcome"], "interrupted")
+        self.assertTrue((self.store / report["attempt_id"] / "receipt.json").is_file())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_deny_unbound_measurement_and_record_typed_observations(self):
+        self.facts("l2")
+        self.prepare_capture()
+        self.approval["context_sha256"] = "1" * 64
+        result = subprocess.run(self.capture_argv(), capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["diagnostics"][0]["code"], "measurement_approval_mismatch")
+        self.assertEqual(len(list(self.store.iterdir())), 1)
+        attempt_path, receipt_path = self.root / "attempt.json", self.root / "receipt.json"
+        for outcome, check_id, criterion, evidence_type, purpose in (
+            ("partial", "second-review", "second-review-criterion", "review", "independent_review"),
+            ("not_run", "smoke", "smoke-criterion", "measurement", "check"),
+        ):
+            attempt = {key: self.context[key] for key in ("project_id", "task_id", "contract_sha256",
+                                                          "source", "inputs")}
+            attempt.update(kind="attempt", schema_version="1.0.0", attempt_id="typed-" + outcome.replace("_", "-"),
+                           owner=self.context["owner"], outcome=outcome, reason="Synthetic observation.")
+            attempt_path.write_text(json.dumps(attempt))
+            receipt = {key: attempt[key] for key in ("project_id", "task_id", "contract_sha256", "source",
+                                                    "inputs", "attempt_id", "outcome", "schema_version")}
+            receipt.update(kind="evidence_receipt", attempt_sha256=digest(attempt_path), check_id=check_id,
+                           criteria=[criterion], evidence_type=evidence_type, purpose=purpose,
+                           observed_at="2026-12-01T00:00:00Z", limitations=[], outputs=[],
+                           producer=self.task["reviewer"] if outcome == "partial" else self.context["owner"])
+            if outcome == "partial":
+                receipt.update(method="Synthetic reading", environment={"sha256": "1" * 64, "tools": {}})
+            else:
+                receipt["omission_reason"] = "No command was selected."
+            receipt_path.write_text(json.dumps(receipt))
+            result = subprocess.run(self.evidence_cli("record", "--attempt", attempt_path,
+                                                      "--receipt", receipt_path), capture_output=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["outcome"], outcome)
+            bundle = self.store / attempt["attempt_id"]
+            self.assertEqual((bundle / "attempt.json").read_bytes(), attempt_path.read_bytes())
+            self.assertEqual((bundle / "receipt.json").read_bytes(), receipt_path.read_bytes())
 
 
 if __name__ == "__main__":
