@@ -136,11 +136,19 @@ def project_a31(context_path, paths):
             and check_id in verifier.checks)
         checks.append({"check_id": check_id, "receipt_sha256": receipt_pin,
                        "outcome": outcome if measured else None, "current": measured})
+    if diagnostics["receipt_stale_inputs"]:
+        freshness = "stale"
+    elif checks and all(check["current"] for check in checks) and not diagnostics.keys() & {
+        "missing_required_check", "unresolved_external_evidence", "invalid_external_provenance",
+        "unresolved_evidence_reference",
+    }:
+        freshness = "current"
+    else:
+        freshness = "unresolved"
     verification = {
         "checks": checks,
         "task_id": task, "contract_sha256": contract_pin, "context_sha256": context_pin,
-        "evidence_freshness": "current" if review_ready else (
-            "stale" if diagnostics.keys() & {"receipt_stale_inputs", "stale_handoff"} else "unresolved"),
+        "evidence_freshness": freshness,
         "review_ready": review_ready, "human_accepted": accepted, "resume_ready": resume,
         "diagnostics": dict(diagnostics), "requires": sorted(projected), "provenance": "observed",
     }

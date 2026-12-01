@@ -71,3 +71,30 @@ class AnalyticsTest(unittest.TestCase):
         value, eligible, measured, partial, isolated, _ = resource_rollup(resource_scopes(rows), "input_tokens", rows)
         self.assertEqual((value, eligible, measured, partial), (230, 4, 3, True))
         self.assertEqual(isolated[0]["value"], 30)
+
+    def test_fresh_failed_evidence_is_current_without_review_readiness(self):
+        from observatory.contracts import decode, digest, encode
+
+        root = Path("tests/fixtures/task-evidence")
+        context = decode((root / "l1-caller-context.json").read_bytes())
+        failed = decode((root / "l1-check.json").read_bytes())
+        assessment = decode((root / "l1-assessment.json").read_bytes())
+        failed["outcome"] = "failed"
+        receipt = encode(failed)
+        context["checks"][failed["check_id"]]["receipt_sha256"] = digest(receipt)
+        grade = assessment["dimensions"]["functional_correctness"]
+        grade.update(status="fail", evidence=[])
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            caller = scratch / "caller.json"
+            check = scratch / "check.json"
+            quality = scratch / "quality.json"
+            caller.write_bytes(encode(context))
+            check.write_bytes(receipt)
+            quality.write_bytes(encode(assessment))
+            _, facts = project_a31(caller, [root / "l1-contract.json", root / "l1-attempt.json", check, quality])
+        disposition = next(value for kind, _, _, value in facts if kind == "verification")
+        self.assertEqual(disposition["checks"][0]["outcome"], "failed")
+        self.assertTrue(disposition["checks"][0]["current"])
+        self.assertEqual(disposition["evidence_freshness"], "current")
+        self.assertFalse(disposition["review_ready"])
