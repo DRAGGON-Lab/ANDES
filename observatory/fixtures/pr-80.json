@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0.0",
+  "project_id": "f8045dcc-cdc2-4a3b-b54a-ab91f815bf09",
+  "repository_id": 8000,
+  "observed_at": "2026-11-30T19:00:00Z",
+  "facts": [
+    {"kind":"pull_request","id":80080,"number":80,"state":"merged","opened_at":"2026-11-28T10:00:00Z","closed_at":"2026-11-30T18:00:00Z"},
+    {"kind":"review","id":90001,"number":1,"pull_request_id":80080,"state":"changes_requested","submitted_at":"2026-11-28T12:00:00Z","findings":3},
+    {"kind":"review","id":90002,"number":2,"pull_request_id":80080,"state":"changes_requested","submitted_at":"2026-11-29T15:00:00Z","findings":2},
+    {"kind":"review","id":90003,"number":3,"pull_request_id":80080,"state":"changes_requested","submitted_at":"2026-11-30T09:00:00Z","findings":1},
+    {"kind":"review","id":90004,"number":4,"pull_request_id":80080,"state":"commented","submitted_at":null,"findings":{"omission":"not_observed"}},
+    {"kind":"review","id":90005,"number":5,"pull_request_id":80080,"state":"approved","submitted_at":"2026-11-30T17:45:00Z","findings":0},
+    {"kind":"commit","id":"1234567890abcdef1234567890abcdef12345678","oid":"1234567890abcdef1234567890abcdef12345678","pull_request_id":80080,"committed_at":"2026-11-30T16:00:00Z"},
+    {"kind":"ci","id":82000,"attempt":1,"commit_oid":"1234567890abcdef1234567890abcdef12345678","state":"failure","completed_at":"2026-11-30T16:10:00Z"},
+    {"kind":"ci","id":82000,"attempt":2,"commit_oid":"1234567890abcdef1234567890abcdef12345678","state":"success","completed_at":"2026-11-30T16:25:00Z"},
+    {"kind":"issue","id":83000,"number":23,"state":"open","opened_at":"2026-11-28T09:00:00Z","closed_at":null}
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "screenshots": {
+    "overview.png": "a8bcdf83e3c9887e1023b21ccf94c37fb0d7ff4a87ab4aaa85526e0c4fb16704",
+    "task-evidence.png": "244e33124072f1d78ca3754682d77c712f8568092f16ed922e745bf4fa8576ce",
+    "mobile-dark.png": "b5eef7947cbed31971c1eca1dd27f695af4ddd9d71905688767cfac6d3640e78"
+  },
+  "axe": {
+    "desktopOverview": {
+      "passed": 25,
+      "violations": []
+    },
+    "taskDetail": {
+      "passed": 27,
+      "violations": []
+    },
+    "mobileOverview": {
+      "passed": 25,
+      "violations": []
+    }
+  },
+  "externalRequests": 0,
+  "pages": [
+    "Projects",
+    "Skills",
+    "Experiments",
+    "Improvement opportunities",
+    "Data and privacy"
+  ],
+  "chrome": "158.0.8127.89",
+  "playwright": "1.65.1",
+  "axeVersion": "4.14.1"
+}

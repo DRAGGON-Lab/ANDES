@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ANDES Observatory</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href=".">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span><strong>ANDES</strong><small>OBSERVATORY</small></span>
+    </a>
+    <div class="mast-actions">
+      <span id="dataset" class="dataset"></span>
+      <button id="theme" class="theme" type="button" aria-pressed="false">Dark theme</button>
+    </div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar">
+      <nav aria-label="Observatory">
+        <button data-view="overview" aria-current="page">Overview</button>
+        <button data-view="projects">Projects</button>
+        <button data-view="tasks">Tasks</button>
+        <button data-view="skills">Skills</button>
+        <button data-view="experiments">Experiments</button>
+        <button data-view="opportunities">Improvement opportunities</button>
+        <button data-view="privacy">Data and privacy</button>
+      </nav>
+      <p class="lab">DRAGGON LAB</p>
+    </aside>
+    <main id="content" tabindex="-1">
+      <header class="page-header">
+        <div>
+          <p id="eyebrow" class="eyebrow">OBSERVATION SUMMARY</p>
+          <h1 id="title">Overview</h1>
+          <p id="subtitle"></p>
+        </div>
+        <button id="refresh" class="outline" type="button">Refresh</button>
+      </header>
+      <form id="filters" class="filters" aria-label="Global filters">
+        <div class="filter-fields">
+          <label>Project<select name="project" aria-label="Project" id="project"><option value="">All authorized</option></select></label>
+          <label>Provenance<select name="provenance" aria-label="Provenance"><option value="">All channels</option><option value="observed">Observed</option><option value="inferred">Inferred</option><option value="human_feedback">Human feedback</option><option value="simulated">Simulated</option></select></label>
+          <label>Runtime<select name="environment" aria-label="Runtime"><option value="">All environments</option><option value="native">Native</option><option value="manual">Manual</option><option value="unknown">Unknown</option></select></label>
+          <label>Deployment<select name="deployment" aria-label="Deployment"><option value="">All deployments</option><option value="stable">Stable</option><option value="candidate">Candidate</option><option value="unknown">Unknown</option></select></label>
+        </div>
+        <details>
+          <summary>More filters</summary>
+          <div class="filter-fields">
+            <label>Rigour<select name="rigour" aria-label="Rigour"><option value="">All levels</option><option>L0</option><option>L1</option><option>L2</option><option>L3</option><option value="unknown">Unknown</option></select></label>
+            <label>Learning mode<select name="learning_mode" aria-label="Learning mode"><option value="">All modes</option><option value="learn">Learn</option><option value="pair">Pair</option><option value="delegate">Delegate</option><option value="unknown">Unknown</option></select></label>
+            <label>Task ID<input name="task" maxlength="120"></label>
+            <label>Experiment UUID<input name="experiment" maxlength="36"></label>
+            <label>From (UTC)<input name="start" type="date"></label>
+            <label>Before (UTC)<input name="end" type="date"></label>
+          </div>
+        </details>
+        <div class="filter-actions">
+          <button class="primary" type="submit">Apply filters</button>
+          <button class="quiet" id="clear" type="button">Clear</button>
+        </div>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <div id="results" aria-busy="true"></div>
+      <form id="search" class="search" hidden>
+        <label for="search-value">Search this view</label>
+        <input id="search-value" type="search" maxlength="100">
+        <button class="outline" type="submit">Search</button>
+      </form>
+      <section id="records" aria-label="View records"></section>
+      <nav id="pagination" class="pagination" aria-label="Pagination" hidden>
+        <button class="outline" id="previous" type="button">Previous</button>
+        <span id="page-count"></span>
+        <button class="outline" id="next" type="button">Next</button>
+      </nav>
+      <footer>Comparisons are exploratory. Coverage and omissions appear with each measurement.</footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -19,6 +19,10 @@ ANDES is DRAGGON Lab's framework for rigorous AI-assisted software engineering, 
 
 The [current-state reconciliation](docs/evidence/foundation-closeout.md) links accepted tasks, merged PRs, ADRs and dated evidence. [Historical receipts](docs/evidence/README.md) retain their original inputs, failures, omissions and fingerprints.
 
+## Observatory candidate
+
+The local Observatory CLI and dashboard measure authorized workflow metadata. The synthetic walkthrough runs without a Codex account. A proposed pilot protocol gates live collection separately. [Observatory walkthrough and operator guide](docs/observatory.md)
+
 ## Local setup and verification
 
 Prerequisites: Git, uv and Python 3.12+. Foundation verification used uv 0.13.10; the CI workflow pins that version. uv may acquire a managed interpreter/dependency cache; dependencies are installed in the project-local `.venv`. This does not install ANDES into Codex.
