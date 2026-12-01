@@ -29,7 +29,8 @@ CREATE TABLE projects(
     id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL,
     device INTEGER NOT NULL, inode INTEGER NOT NULL,
     adapter TEXT NOT NULL, collector TEXT NOT NULL, active TEXT,
-    institutional_pin TEXT
+    institutional_pin TEXT,
+    UNIQUE(device, inode)
 );
 CREATE TABLE grants(
     project TEXT NOT NULL REFERENCES projects(id),
@@ -234,7 +235,9 @@ class Archive:
             if previous and tuple(previous[field] for field in ("path", "device", "inode", "adapter")) != identity:
                 raise Refusal("project_binding_conflict")
             if not previous:
-                if db.execute("SELECT id FROM projects WHERE path=?", (str(path),)).fetchone():
+                existing = db.execute("SELECT id FROM projects WHERE path=? OR (device=? AND inode=?)",
+                                      (str(path), device, inode)).fetchone()
+                if existing:
                     raise Refusal("project_path_already_bound")
                 db.execute("INSERT INTO projects VALUES(?, ?, ?, ?, ?, ?, NULL, NULL)",
                            (project, *identity, str(uuid4())))

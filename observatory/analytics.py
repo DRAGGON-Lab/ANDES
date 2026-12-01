@@ -327,7 +327,9 @@ class Query:
         for row in self.events:
             kind = row["event"]["event_type"]
             if kind in {"review_requested", "review_result", "review_resolved"}:
-                reviews[row["project"], payload(row)["review_id"]][kind].append(row)
+                cohort = (row["project"], row["provenance"], row["environment"], row["deployment"],
+                          row["event"]["consent_ref"])
+                reviews[*cohort, payload(row)["review_id"]][kind].append(row)
         return reviews
 
     def metrics(self):
@@ -382,16 +384,30 @@ class Query:
                                     omission=omission, provenance=sources),
                            "cohorts": cohorts, "isolated_scopes": isolated})
         reviews = self.review_observations()
-        durations = []
-        for review in reviews.values():
+        review_times = defaultdict(list)
+        for (_, provenance, environment, deployment, grant, _), review in reviews.items():
+            duration = None
             requested, observed = review["review_requested"], review["review_result"]
             if len(requested) == len(observed) == 1:
                 start, end = verified_time(requested[0]), verified_time(observed[0])
                 if start and end and start <= end:
-                    durations.append(round((end - start).total_seconds() * 1000))
-        result.append(metric("review_duration", "Review duration", "Median time from an explicit request to its result.",
-                             len(reviews), len(durations), median(durations) if durations else None, window,
-                             unit="milliseconds", provenance=["observed"] if durations else []))
+                    duration = round((end - start).total_seconds() * 1000)
+            review_times[provenance, environment, deployment, grant].append(duration)
+        review_cohorts = []
+        for (provenance, environment, deployment, _), durations in sorted(review_times.items()):
+            known = [duration for duration in durations if duration is not None]
+            review_cohorts.append({"provenance": provenance, "environment": environment, "deployment": deployment,
+                                   "eligible": len(durations), "measured": len(known),
+                                   "value": median(known) if known else None})
+        measured_cohorts = [entry for entry in review_cohorts if entry["measured"]]
+        result.append({**metric(
+            "review_duration", "Review duration", "Median time from a request to its result within one eligible cohort.",
+            len(reviews), sum(entry["measured"] for entry in review_cohorts),
+            measured_cohorts[0]["value"] if len(measured_cohorts) == 1 else None, window, unit="milliseconds",
+            omission="mixed_cohorts" if len(measured_cohorts) > 1 else None,
+            provenance=sorted({entry["provenance"] for entry in measured_cohorts})),
+            "cohorts": review_cohorts,
+        })
         github = latest_github(self.facts)
         gh_reviews = [row for row in github if row["kind"] == "github_review"]
         findings = [row["value"]["findings"] for row in gh_reviews if type(row["value"]["findings"]) is int]

@@ -197,3 +197,35 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 1)
         with self.assertRaises(Refusal):
             self.archive.admit([records[1]])
+
+    def test_project_cannot_bind_new_adapter_through_same_inode(self):
+        alias = self.project_path.with_name(self.project_path.name.upper())
+        if not alias.is_dir():
+            self.skipTest("case-sensitive project filesystem")
+        self.assertTrue(self.project_path.samefile(alias))
+        with self.assertRaisesRegex(Refusal, "project_path_already_bound"):
+            self.archive.bind(str(uuid4()), alias, "exec-json")
+
+    def test_review_duration_does_not_match_different_provenance_channels(self):
+        from observatory.analytics import Query
+
+        self.grant = self.archive.grant(self.project, ["review_requested", "review_result"],
+                                        self.time + timedelta(hours=1))
+        self.archive.activate(self.project, self.grant["consent_ref"], institutional_pin="a" * 64)
+        review_id = str(uuid4())
+        requested = self.event(event_type="review_requested", data={"observed": {"review_id": review_id}})
+        self.time += timedelta(seconds=10)
+        simulated = self.event(event_type="review_result", provenance="simulated",
+                               data={"simulated": {"review_id": review_id, "outcome": "clear"}})
+        self.archive.admit([requested, simulated])
+
+        def review_metric():
+            return next(m for m in Query(self.archive, [self.project]).metrics() if m["id"] == "review_duration")
+
+        result = review_metric()
+        self.assertIsNone(result["value"])
+        self.assertEqual((result["eligible"], result["measured"]), (2, 0))
+        observed = self.event(event_type="review_result", data={"observed": {"review_id": review_id, "outcome": "clear"}})
+        self.archive.admit([observed])
+        result = review_metric()
+        self.assertEqual((result["value"], result["provenance"]), (10000, ["observed"]))
