@@ -1,0 +1,14 @@
+managed-state alias resolves True True
+managed-state case alias refused archive_overlaps_repository_or_managed_state
+admitted cross-task events 2
+removing relation previews 1 events 1 facts
+after removal visible/physical 1 1
+child visible after relation re-import False
+interrupted stream outcomes {'admitted': 7, 'ignored': 1, 'refused': 1}
+interrupted stream starts 2
+native raw canary present False
+second binding for same inode refused project_path_already_bound
+review replay admitted 2
+review duration {} None []
+review duration {'provenance': 'observed'} None []
+review duration {'provenance': 'simulated'} None []

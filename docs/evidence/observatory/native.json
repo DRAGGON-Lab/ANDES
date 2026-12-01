@@ -1,0 +1,207 @@
+{
+  "app_server": {
+    "hook_trust": {
+      "postModelRequest": "untrusted",
+      "postToolUse": "untrusted",
+      "preModelRequest": "untrusted",
+      "preToolUse": "untrusted",
+      "sessionEnd": "untrusted",
+      "sessionStart": "untrusted",
+      "stop": "untrusted",
+      "subagentStart": "untrusted",
+      "subagentStop": "untrusted",
+      "userPromptSubmit": "untrusted"
+    },
+    "hooks_payload_groups": [
+      "data"
+    ],
+    "skill_discovered": true,
+    "version": "observatory_probe/0.172.0"
+  },
+  "collector": {
+    "contention_replay_ms": 303,
+    "exec_json": {
+      "admitted": 7,
+      "ignored": 4,
+      "refused": 0
+    },
+    "exec_retry": {
+      "admitted": 0,
+      "ignored": 4,
+      "refused": 0
+    },
+    "hook_lifecycle": [
+      "session_ended",
+      "session_started",
+      "tool_outcome",
+      "turn_started"
+    ],
+    "native_turn_with_collector": {
+      "exit": 0,
+      "items": [
+        "error",
+        "error",
+        "error",
+        "agent_message"
+      ],
+      "milliseconds": 1215,
+      "reported_hook_warning": false,
+      "types": [
+        "thread.started",
+        "item.completed",
+        "item.completed",
+        "item.completed",
+        "turn.started",
+        "item.completed",
+        "turn.completed"
+      ],
+      "usage": {
+        "cache_write_input_tokens": 0,
+        "cached_input_tokens": 40,
+        "input_tokens": 200,
+        "output_tokens": 60,
+        "reasoning_output_tokens": 10
+      }
+    },
+    "oversize_replay_ms": 154,
+    "reversal": true,
+    "startup_replay_ms": 161
+  },
+  "fixture_tool_offered": true,
+  "hooks": [
+    {
+      "hook_event_name": "SessionStart",
+      "session_id": true,
+      "source": "startup"
+    },
+    {
+      "hook_event_name": "UserPromptSubmit",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PreModelRequest",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PostModelRequest",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PreToolUse",
+      "session_id": true,
+      "tool_name": "Bash",
+      "tool_use_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PostToolUse",
+      "session_id": true,
+      "tool_name": "Bash",
+      "tool_use_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PreModelRequest",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "PostModelRequest",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "Stop",
+      "session_id": true,
+      "turn_id": true
+    },
+    {
+      "hook_event_name": "SessionEnd",
+      "reason": "other",
+      "session_id": true
+    }
+  ],
+  "isolation": {
+    "loopback_provider_reachable": true,
+    "other_loopback_denied": true,
+    "outside_read_denied": true,
+    "sandbox_started": true
+  },
+  "project_trusted_hook_unreviewed": {
+    "exit": 0,
+    "items": [
+      "error",
+      "agent_message"
+    ],
+    "milliseconds": 59,
+    "reported_hook_warning": false,
+    "types": [
+      "thread.started",
+      "item.completed",
+      "turn.started",
+      "item.completed",
+      "turn.completed"
+    ],
+    "usage": {
+      "cache_write_input_tokens": 0,
+      "cached_input_tokens": 20,
+      "input_tokens": 100,
+      "output_tokens": 30,
+      "reasoning_output_tokens": 5
+    }
+  },
+  "project_untrusted": {
+    "exit": 0,
+    "items": [
+      "error",
+      "agent_message"
+    ],
+    "milliseconds": 114,
+    "reported_hook_warning": false,
+    "types": [
+      "thread.started",
+      "item.completed",
+      "turn.started",
+      "item.completed",
+      "turn.completed"
+    ],
+    "usage": {
+      "cache_write_input_tokens": 0,
+      "cached_input_tokens": 20,
+      "input_tokens": 100,
+      "output_tokens": 30,
+      "reasoning_output_tokens": 5
+    }
+  },
+  "provider_calls": 6,
+  "reviewed_fixture_bypass": {
+    "exit": 0,
+    "items": [
+      "error",
+      "error",
+      "error",
+      "agent_message"
+    ],
+    "milliseconds": 347,
+    "reported_hook_warning": false,
+    "types": [
+      "thread.started",
+      "item.completed",
+      "item.completed",
+      "item.completed",
+      "turn.started",
+      "item.completed",
+      "turn.completed"
+    ],
+    "usage": {
+      "cache_write_input_tokens": 0,
+      "cached_input_tokens": 40,
+      "input_tokens": 200,
+      "output_tokens": 60,
+      "reasoning_output_tokens": 10
+    }
+  }
+}

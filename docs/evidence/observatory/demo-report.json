@@ -1,0 +1,47 @@
+{
+  "dataset": "synthetic",
+  "metrics": [
+    {
+      "id": "turns",
+      "value": 12,
+      "eligible": 12,
+      "measured": 12,
+      "omission": null
+    },
+    {
+      "id": "sessions",
+      "value": 1,
+      "eligible": 1,
+      "measured": 1,
+      "omission": null
+    },
+    {
+      "id": "accepted_tasks",
+      "value": 0,
+      "eligible": 1,
+      "measured": 1,
+      "omission": null
+    },
+    {
+      "id": "total_tokens",
+      "value": 1560,
+      "eligible": 12,
+      "measured": 12,
+      "omission": null
+    },
+    {
+      "id": "review_findings",
+      "value": 6,
+      "eligible": 5,
+      "measured": 4,
+      "omission": "partial_coverage"
+    },
+    {
+      "id": "monetary_cost",
+      "value": null,
+      "eligible": 0,
+      "measured": 0,
+      "omission": "not_available"
+    }
+  ]
+}
