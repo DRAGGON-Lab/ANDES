@@ -276,9 +276,10 @@ class TaskContractLifecycle(unittest.TestCase):
             self.approval["artifacts"] = artifacts
 
     def evidence_cli(self, action, *flags):
+        inventory = ["--source-inventory", str(self.inventory)] if "snapshot_sha256" in self.context["source"] else []
         return [sys.executable, "-B", str(CLI), action, "--project", str(self.project),
                 "--orientation", str(self.packet), "--orientation-sha256", self.packet_pin,
-                "--context", str(self.operator), "--source-inventory", str(self.inventory),
+                "--context", str(self.operator), *inventory,
                 "--store", str(self.store), *map(str, flags)]
 
     def capture_argv(self):
@@ -436,6 +437,13 @@ class TaskContractLifecycle(unittest.TestCase):
 
     def test_deny_unbound_measurement_and_record_typed_observations(self):
         self.facts("l2")
+        self.task["criteria"].append({
+            "id": "understanding-criterion", "condition": "Store an independently supplied observation.",
+            "gate": "soft", "checks": [
+                {"id": "understanding", "purpose": "human_understanding", "evidence_type": "human_attestation",
+                 "dimensions": ["human_understanding"]},
+            ],
+        })
         self.prepare_capture()
         self.approval["context_sha256"] = "1" * 64
         result = subprocess.run(self.capture_argv(), capture_output=True, timeout=8)
@@ -446,6 +454,7 @@ class TaskContractLifecycle(unittest.TestCase):
         for outcome, check_id, criterion, evidence_type, purpose in (
             ("partial", "second-review", "second-review-criterion", "review", "independent_review"),
             ("not_run", "smoke", "smoke-criterion", "measurement", "check"),
+            ("succeeded", "understanding", "understanding-criterion", "human_attestation", "human_understanding"),
         ):
             attempt = {key: self.context[key] for key in ("project_id", "task_id", "contract_sha256",
                                                           "source", "inputs")}
@@ -457,8 +466,8 @@ class TaskContractLifecycle(unittest.TestCase):
             receipt.update(kind="evidence_receipt", attempt_sha256=digest(attempt_path), check_id=check_id,
                            criteria=[criterion], evidence_type=evidence_type, purpose=purpose,
                            observed_at="2026-12-01T00:00:00Z", limitations=[], outputs=[],
-                           producer=self.task["reviewer"] if outcome == "partial" else self.context["owner"])
-            if outcome == "partial":
+                           producer=self.context["owner"] if outcome == "not_run" else self.task["reviewer"])
+            if outcome != "not_run":
                 receipt.update(method="Synthetic reading", environment={"sha256": "1" * 64, "tools": {}})
             else:
                 receipt["omission_reason"] = "No command was selected."
@@ -471,6 +480,149 @@ class TaskContractLifecycle(unittest.TestCase):
             bundle = self.store / attempt["attempt_id"]
             self.assertEqual((bundle / "attempt.json").read_bytes(), attempt_path.read_bytes())
             self.assertEqual((bundle / "receipt.json").read_bytes(), receipt_path.read_bytes())
+        records = [item for outcome in ("partial", "not-run", "succeeded")
+                   for filename in ("attempt.json", "receipt.json")
+                   for item in ("--record", self.store / ("typed-" + outcome) / filename)]
+        history = self.verify(records, 1)["history"]
+        self.assertEqual({item["outcome"] for item in history}, {"partial", "not_run", "succeeded"})
+        self.assertFalse(any(item["credit"] for item in history))
+        self.assertTrue(any(item.get("omission_reason") == "No command was selected." for item in history))
+
+
+    def selected_measurement(self, check_id="smoke", producer=None):
+        if not self.candidate.exists():
+            self.run_cli("propose")
+            self.context["contract_sha256"] = digest(self.candidate)
+            self.run_cli("freeze")
+        fixture = self.root / "measurement-fixture"
+        fixture.mkdir()
+        attempt_path, receipt_path = fixture / "attempt.json", fixture / "receipt.json"
+        artifact_path, assessment_path = fixture / "output.txt", fixture / "assessment.json"
+        attempt = json.loads((FIXTURES / "l1-attempt.json").read_bytes())
+        current = {key: deepcopy(self.context[key]) for key in ("project_id", "task_id", "contract_sha256",
+                                                                 "source", "inputs")}
+        attempt.update(current, owner=self.context["owner"])
+        attempt_path.write_text(json.dumps(attempt))
+        receipt = json.loads((FIXTURES / "l1-check.json").read_bytes())
+        receipt.update(current, attempt_id=attempt["attempt_id"], attempt_sha256=digest(attempt_path))
+        if producer:
+            receipt.update(producer=producer, evidence_type="review", purpose="independent_review",
+                           check_id=check_id, criteria=[check_id + "-criterion"])
+        artifact_path.write_bytes(b"synthetic output\n")
+        receipt["outputs"][0]["sha256"] = digest(artifact_path)
+        receipt_path.write_text(json.dumps(receipt))
+        pin = digest(receipt_path)
+        self.context["checks"] = {
+            check_id: {"receipt_sha256": pin, "attempt_sha256": digest(attempt_path),
+                       **{name: receipt[name] for name in ("method", "environment", "producer", "outputs")}}
+        }
+        assessment = json.loads((FIXTURES / "l1-assessment.json").read_bytes())
+        assessment["contract_sha256"] = self.context["contract_sha256"]
+        assessment["dimensions"]["functional_correctness"]["evidence"][0]["evidence_sha256"] = pin
+        assessment_path.write_text(json.dumps(assessment))
+        flags = ["--record", attempt_path, "--record", receipt_path, "--record", assessment_path,
+                 "--artifact", f"{pin}:{receipt['outputs'][0]['id']}={artifact_path}"]
+        return artifact_path, flags, pin
+
+    def verify(self, flags, status):
+        self.operator.write_text(json.dumps(self.context))
+        result = subprocess.run(self.evidence_cli("verify", *flags), capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, status, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def test_verify_exact_artifact_then_remove_credit_when_bytes_change(self):
+        artifact, flags, pin = self.selected_measurement()
+        result = self.verify(flags, 0)
+        self.assertTrue(result["review_ready"])
+        self.assertFalse(result["human_accepted"])
+        self.assertIsNone(result["resume_ready"])
+        self.assertEqual(result["quality"]["functional_correctness"]["status"], "pass")
+        self.assertEqual(len(result["quality"]), 6)
+        self.assertTrue(next(item for item in result["history"] if item["sha256"] == pin)["credit"])
+
+        artifact.write_bytes(b"tampered bytes\n")
+        result = self.verify(flags, 1)
+        self.assertFalse(result["review_ready"])
+        self.assertIn("artifact_digest_mismatch", {item["code"] for item in result["diagnostics"]})
+        self.assertEqual(result["quality"]["functional_correctness"]["status"], "not_run")
+        receipt = next(item for item in result["history"] if item["sha256"] == pin)
+        self.assertEqual((receipt["outcome"], receipt["freshness"], receipt["credit"]),
+                         ("succeeded", "stale", False))
+
+    def test_selected_foreign_artifact_tampering_revokes_downstream_credit(self):
+        artifact, flags, _ = self.selected_measurement()
+        _, attempt_path, _, receipt_path, _, assessment_path, _, _ = flags
+        receipt = json.loads(receipt_path.read_bytes())
+        assessment = json.loads(assessment_path.read_bytes())
+        reference = assessment["dimensions"]["functional_correctness"]["evidence"][0]
+
+        dependency = deepcopy(receipt)
+        dependency["project_id"] = "97f7b965-2f18-4eec-b29e-b73aba380af4"
+        dependency_file = self.root / "dependency.json"
+        dependency_output = self.root / "dependency.txt"
+        dependency_output.write_bytes(b"original supporting output\n")
+        dependency["outputs"][0]["sha256"] = digest(dependency_output)
+        dependency_file.write_text(json.dumps(dependency))
+        foreign_ref = {**reference, "project_id": dependency["project_id"],
+                       "evidence_sha256": digest(dependency_file), "artifact": dependency["outputs"][0]}
+        self.context["external_evidence"] = [foreign_ref]
+        receipt["references"] = [foreign_ref]
+        receipt_path.write_text(json.dumps(receipt))
+        pin = digest(receipt_path)
+        self.context["checks"]["smoke"]["receipt_sha256"] = pin
+        reference["evidence_sha256"] = pin
+        assessment_path.write_text(json.dumps(assessment))
+        flags = ["--record", attempt_path, "--record", receipt_path, "--record", assessment_path,
+                 "--record", dependency_file,
+                 "--artifact", f"{pin}:{receipt['outputs'][0]['id']}={artifact}",
+                 "--artifact", f"{digest(dependency_file)}:{dependency['outputs'][0]['id']}={dependency_output}"]
+        self.verify(flags, 0)
+        dependency_output.write_bytes(b"changed supporting output\n")
+        result = self.verify(flags, 1)
+        self.assertIn("artifact_digest_mismatch", {item["code"] for item in result["diagnostics"]})
+        self.assertFalse(next(item for item in result["history"] if item["sha256"] == pin)["credit"])
+        self.assertEqual(result["quality"]["functional_correctness"]["status"], "not_run")
+
+    def test_verify_changed_protected_inputs_and_git_revision_separately(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", self.project, *args], check=True,
+                                  capture_output=True, text=True, timeout=15).stdout.strip()
+
+        def commit(message):
+            git("-c", "user.name=Synthetic", "-c", "user.email=fixture@example.invalid",
+                "commit", "-m", message)
+            return git("rev-parse", "HEAD")
+
+        git("init")
+        git("add", "--", "README.md", "implementation/calculation.txt")
+        self.context["source"] = {"kind": "git", "commit": commit("Initial fixture"), "dirty_state": "clean"}
+        self.packet_pin = self.orient()
+        _, flags, pin = self.selected_measurement()
+        self.verify(flags, 0)
+
+        self.context["inputs"]["fixture"] = "a" * 64
+        result = self.verify(flags, 1)
+        self.assertIn("frozen_input_mismatch", {item["code"] for item in result["diagnostics"]})
+        self.assertEqual(next(item for item in result["history"] if item["sha256"] == pin)["freshness"], "stale")
+        self.context["inputs"] = deepcopy(self.task["inputs"])
+        self.verify(flags, 0)
+
+        (self.project / "README.md").write_text("# Evolved fixture\n")
+        result = self.verify(flags, 1)
+        self.assertIn("stale_orientation", {item["code"] for item in result["diagnostics"]})
+        git("add", "--", "README.md")
+        self.context["source"]["commit"] = commit("Evolved fixture")
+        self.packet_pin = self.orient()
+        result = self.verify(flags, 1)
+        self.assertIn("receipt_stale_inputs", {item["code"] for item in result["diagnostics"]})
+        self.assertEqual(next(item for item in result["history"] if item["sha256"] == pin)["freshness"], "stale")
+
+    def test_owner_review_has_no_independent_gate_credit(self):
+        self.facts("l2")
+        _, flags, pin = self.selected_measurement("second-review", producer=self.context["owner"])
+        result = self.verify(flags, 1)
+        self.assertIn("review_not_independent", {item["code"] for item in result["diagnostics"]})
+        self.assertFalse(next(item for item in result["history"] if item["sha256"] == pin)["credit"])
 
 
 if __name__ == "__main__":

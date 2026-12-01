@@ -4,6 +4,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import stat
@@ -17,6 +18,7 @@ from orientation_paths import (
 from orientation_records import observe_source
 from resolve_release import parse_json
 from task_capture import captured_records, record_observation
+from task_verify import selected_artifacts, selected_records, verify
 from validate_task_evidence import (
     CurrentValidation, LIFECYCLE, MAX_RECORD_BYTES, RIGOUR, criteria_by_id, structural_errors,
     task_key,
@@ -264,12 +266,23 @@ def run(args, root, fd, store):
     info = os.fstat(fd)
     context_raw = external_read(args.context, info, MAX_RECORD_BYTES)
     context = load_record(context_raw, "validation_context")
-    sources = check_orientation(args, root, fd, context)
     prior = load_prior(store, context)
     if args.command in {"propose", "freeze"}:
+        check_orientation(args, root, fd, context)
         return run_contract(args, info, store, context, prior)
 
     contract = current_contract(store, context, prior, args.scope)
+    if args.command == "verify":
+        selected = selected_records(args.record, info)
+        invalid, diagnostics = selected_artifacts(args.artifact, info, selected, context)
+        source_error = None
+        try:
+            check_orientation(args, root, fd, context)
+        except (OSError, ValueError, RecursionError) as error:
+            source_error = error.code if isinstance(error, Refusal) else "unreadable_or_invalid_source"
+        return verify(context, contract, prior, selected, invalid, diagnostics, source_error)
+
+    sources = check_orientation(args, root, fd, context)
     errors = contract_diagnostics(contract, context, prior)
     if errors:
         return {"status": "blocked", "diagnostics": errors}
@@ -291,6 +304,7 @@ def parse_args():
         "freeze": ("--facts", "--candidate"),
         "capture": ("--approval",),
         "record": ("--attempt", "--receipt"),
+        "verify": (),
     }
     for command, inputs in required.items():
         step = commands.add_parser(command, allow_abbrev=False)
@@ -300,6 +314,9 @@ def parse_args():
         step.add_argument("--scope", default=".")
         for field in ("--source-inventory", "--bindings", "--orientation-context"):
             step.add_argument(field, type=Path)
+        if command == "verify":
+            step.add_argument("--record", action="append", type=Path, default=[])
+            step.add_argument("--artifact", action="append", default=[], metavar="RECEIPT_SHA256:ID=PATH")
     return parser.parse_args()
 
 
@@ -314,6 +331,11 @@ def main():
             metadata = os.fstat(store)
             if metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
                 raise Refusal("store_not_private")
+            try:
+                operation = fcntl.LOCK_EX if args.command == "capture" else fcntl.LOCK_SH
+                fcntl.flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refusal("checkout_busy") from None
             result = run(args, root, fd, store)
     except (OSError, ValueError, RecursionError) as error:
         result = {"status": "blocked", "diagnostics": [
