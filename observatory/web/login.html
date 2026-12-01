@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · ANDES Observatory</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="login">
+  <main class="login-card">
+    <p class="brand-caption">DRAGGON LAB</p>
+    <h1>ANDES Observatory</h1>
+    <p>Enter the launch secret from your terminal to open the local dashboard.</p>
+    <form action="login" method="post">
+      <label for="secret">Launch secret</label>
+      <input id="secret" name="secret" type="password" required autocomplete="off" spellcheck="false" autofocus>
+      <button class="primary" type="submit">Open dashboard</button>
+    </form>
+  </main>
+</body>
+</html>

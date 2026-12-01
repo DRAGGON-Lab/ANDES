@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v2.schema.json",
+  "title": "ANDES Observatory live experience event v2",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "2.0.0"
+    },
+    "dataset": {
+      "const": "live"
+    },
+    "project_id": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/project_id"
+    },
+    "event_id": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/event_id"
+    },
+    "collector": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/collector"
+    },
+    "policy_sha256": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/policy_sha256"
+    },
+    "consent_ref": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/consent_ref"
+    },
+    "access": {
+      "const": "controlled"
+    },
+    "retention_until": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/retention_until"
+    },
+    "recorded_at": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/recorded_at"
+    },
+    "observation_time": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/observation_time"
+    },
+    "session_id": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/session_id"
+    },
+    "turn_id": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/turn_id"
+    },
+    "task": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/task"
+    },
+    "source": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/source"
+    },
+    "event_type": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/event_type"
+    },
+    "provenance": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/provenance"
+    },
+    "data": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/data"
+    },
+    "state": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/state"
+    },
+    "evidence": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/evidence"
+    },
+    "input_sha256": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/input_sha256"
+    },
+    "environment_sha256": {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/properties/environment_sha256"
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 2,
+      "required": [
+        "provenance"
+      ],
+      "properties": {
+        "provenance": {
+          "enum": [
+            "observed",
+            "inferred",
+            "simulated",
+            "human_feedback"
+          ]
+        },
+        "environment": {
+          "enum": [
+            "native",
+            "manual"
+          ]
+        },
+        "deployment": {
+          "enum": [
+            "stable",
+            "candidate"
+          ]
+        },
+        "experiment_id": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/$defs/uuid"
+        },
+        "counter_epoch": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/$defs/uuid"
+        },
+        "activity": {
+          "enum": [
+            "orientation",
+            "execution",
+            "verification",
+            "review"
+          ]
+        },
+        "omission": {
+          "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/$defs/omission"
+        }
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset",
+    "project_id",
+    "event_id",
+    "collector",
+    "policy_sha256",
+    "consent_ref",
+    "access",
+    "retention_until",
+    "recorded_at",
+    "observation_time",
+    "session_id",
+    "turn_id",
+    "task",
+    "source",
+    "event_type",
+    "provenance",
+    "data"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/0"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/1"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/2"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/3"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/4"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/5"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/6"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/7"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/8"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/9"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/10"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/11"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/12"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/13"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/14"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/15"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/16"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/17"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/18"
+    },
+    {
+      "$ref": "https://github.com/DRAGGON-Lab/ANDES/schemas/experience-event-v1.schema.json#/allOf/19"
+    }
+  ]
+}
