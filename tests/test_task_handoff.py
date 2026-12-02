@@ -18,7 +18,7 @@ def write_json(path, value):
 
 
 class TransferFixture:
-    def __init__(self, owner):
+    def __init__(self, owner, *, extra_hard_gate=False):
         self.fx = lifecycle.TaskContractLifecycle()
         self.fx.setUp()
         owner.addCleanup(self.fx.doCleanups)
@@ -29,6 +29,20 @@ class TransferFixture:
             "gate": "soft", "checks": [{"id": "prepare", "purpose": "check", "evidence_type": "measurement",
                                        "dimensions": ["functional_correctness"]}],
         })
+        for outcome in ("failed", "partial", "not_run"):
+            check = "optional-" + outcome.replace("_", "-")
+            self.fx.task["criteria"].append({
+                "id": check + "-criterion", "condition": "Preserve an optional observation.",
+                "gate": "soft", "checks": [{"id": check, "purpose": "check", "evidence_type": "measurement",
+                                           "dimensions": ["functional_correctness"]}],
+            })
+        if extra_hard_gate:
+            self.fx.task["criteria"].append({
+                "id": "other-hard-criterion", "condition": "Require separate prior evidence.",
+                "gate": "hard", "checks": [{"id": "other-hard", "purpose": "check",
+                                           "evidence_type": "measurement",
+                                           "dimensions": ["functional_correctness"]}],
+            })
         _, self.selected, self.completed_pin = self.fx.selected_measurement("prepare")
         self.completed_output = Path(str(self.selected[-1]).split("=", 1)[1])
         self.completed_receipt = self.selected[3]
@@ -107,6 +121,49 @@ class TransferFixture:
     def interruption_flags(self):
         return ("--action", self.action, "--interrupted-attempt", self.attempt, "--interrupted-receipt", self.receipt)
 
+    def select_negative(self, check, outcome, *, matching_attempt=True):
+        attempt = json.loads(self.attempt.read_bytes())
+        attempt.update(attempt_id="attempt-" + check, outcome=outcome if matching_attempt else "not_run")
+        attempt_path = write_json(self.root / (check + "-attempt.json"), attempt)
+        receipt = json.loads(self.receipt.read_bytes())
+        receipt.update(attempt_id=attempt["attempt_id"], attempt_sha256=digest(attempt_path),
+                       check_id=check, criteria=[check + "-criterion"], outcome=outcome)
+        expected = {field: receipt[field] for field in ("method", "environment", "producer", "outputs")}
+        if outcome == "not_run":
+            receipt.pop("method")
+            receipt.pop("environment")
+            receipt["omission_reason"] = "Synthetic optional check was not run."
+        receipt_path = write_json(self.root / (check + "-receipt.json"), receipt)
+        expected.update(receipt_sha256=digest(receipt_path), attempt_sha256=digest(attempt_path))
+        self.old["checks"][check] = expected
+        write_json(self.old_path, self.old)
+        self.selected.extend(["--record", attempt_path, "--record", receipt_path])
+        return expected["receipt_sha256"]
+
+    def verify_successor(self, resumed):
+        fx = self.fx
+        bundle = fx.store / resumed["attempt_id"]
+        receipt_path = bundle / "receipt.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        pin = digest(receipt_path)
+        fx.context["checks"]["smoke"] = {
+            "receipt_sha256": pin, "attempt_sha256": digest(bundle / "attempt.json"),
+            **{field: receipt[field] for field in ("method", "environment", "producer", "outputs")},
+        }
+        assessment = json.loads(self.selected[5].read_bytes())
+        assessment["contract_sha256"] = fx.context["contract_sha256"]
+        reference = assessment["dimensions"]["functional_correctness"]["evidence"][0]
+        reference.pop("artifact", None)
+        reference["evidence_sha256"] = pin
+        assessment_path = write_json(self.root / "successor-assessment.json", assessment)
+        flags = ["--record", bundle / "attempt.json", "--record", receipt_path,
+                 "--record", self.attempt, "--record", assessment_path]
+        for output in receipt["outputs"]:
+            name = output["id"]
+            extension = ".json" if name == "environment" else ".log"
+            flags.extend(["--artifact", f"{pin}:{name}={bundle / (name + extension)}"])
+        return fx.verify(flags, 0)
+
     def resume(self):
         return self.invoke(self.fx.evidence_cli("resume", "--handoff", self.handoff, "--handoff-context",
                                                 self.old_path, "--approval", self.approval,
@@ -161,9 +218,33 @@ class HandoffTest(unittest.TestCase):
         write_json(transfer.old_path, transfer.old)
         self.refusal("handoff_blocked")
 
+    def test_stale_decision_provenance_blocks_resume(self):
+        transfer = self.handoff
+        packet = json.loads(transfer.handoff.read_bytes())
+        packet["decisions"][0]["provenance"]["evidence_sha256"] = "8" * 64
+        write_json(transfer.handoff, packet)
+        transfer.old["handoff_approval"]["handoff_sha256"] = digest(transfer.handoff)
+        write_json(transfer.old_path, transfer.old)
+        self.refusal("handoff_unresolved_evidence")
+
+    def test_missing_unrelated_hard_gate_blocks_resume(self):
+        self.handoff = TransferFixture(self, extra_hard_gate=True)
+        self.handoff.prepare()
+        self.refusal("missing_required_check")
+
+    def test_failed_evidence_selected_for_next_action_blocks_resume(self):
+        self.handoff.select_negative("smoke", "failed")
+        self.refusal("handoff_required_evidence_not_current")
+
+    def test_inconsistent_omission_does_not_validate(self):
+        self.handoff.select_negative("optional-failed", "failed", matching_attempt=False)
+        self.refusal("receipt_wrong_attempt")
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
     def test_valid_transfer_creates_fresh_linked_attempt_and_consumes_handoff(self):
         transfer = self.handoff
+        negative = {outcome: transfer.select_negative("optional-" + outcome.replace("_", "-"), outcome)
+                    for outcome in ("failed", "partial", "not_run")}
         rc, report = transfer.resume()
         self.assertEqual(rc, 0, report)
         attempt = json.loads((transfer.fx.store / report["attempt_id"] / "attempt.json").read_bytes())
@@ -175,9 +256,22 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(attempt["owner"], transfer.fx.context["owner"])
         self.assertEqual(attempt["contract_sha256"], transfer.fx.context["contract_sha256"])
         self.assertNotEqual(attempt["attempt_id"], json.loads(transfer.attempt.read_bytes())["attempt_id"])
+        command = transfer.fx.evidence_cli("verify", "--context", transfer.old_path, *transfer.selected)
+        status, prior = transfer.invoke(command)
+        self.assertEqual(status, 1, prior)
+        self.assertEqual({entry["code"] for entry in prior["diagnostics"]}, {"missing_required_check"})
+        history = {entry["sha256"]: entry for entry in prior["history"]}
+        for outcome, pin in negative.items():
+            self.assertEqual(history[pin]["outcome"], outcome)
+            self.assertFalse(history[pin]["credit"])
+        self.assertIn("omission_reason", history[negative["not_run"]])
         rc, blocked = transfer.resume()
         self.assertEqual(rc, 1, blocked)
         self.assertIn("handoff_action_already_claimed", {item["code"] for item in blocked["diagnostics"]})
+        verified = transfer.verify_successor(report)
+        self.assertTrue(verified["review_ready"])
+        self.assertTrue(any(row["sha256"] == report["receipt_sha256"] and row["credit"]
+                            for row in verified["history"]))
 
 
 if __name__ == "__main__":

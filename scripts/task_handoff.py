@@ -4,7 +4,7 @@ from orientation_paths import Refusal
 from resolve_release import parse_json
 from task_capture import APPROVAL_FIELDS, SCOPE, binding, check_spec
 from task_verify import verify
-from validate_task_evidence import scope_within, structural_errors, task_key
+from validate_task_evidence import criteria_by_id, scope_within, structural_errors, task_key
 
 
 DETAILS = {"summary", "completed_work", "changed_artifacts", "evidence", "decisions",
@@ -84,14 +84,24 @@ def validate_action(handoff, action, action_pin, attempt_pin, receipt_pin, appro
         raise Refusal("handoff_action_approval_mismatch")
 
 
-def inspect_handoff(old_context, prior, old_predecessor, handoff, handoff_pin, records, invalid, diagnostics):
+def inspect_handoff(old_context, prior, old_predecessor, handoff, handoff_pin, records, invalid, diagnostics,
+                    action_check):
+    # An absent binding for the exact interrupted check is expected. The authorized
+    # retry must earn its own credit. A supplied binding remains subject to verification.
+    bindings = old_context["checks"]
+    pending = None if action_check in bindings else action_check
     assessment = verify(old_context, prior, old_predecessor, {**records, handoff_pin: handoff},
-                        invalid, diagnostics, None)
+                        invalid, diagnostics, None, pending_check=pending)
     credited = {record["sha256"] for record in assessment["history"] if record["credit"]}
-    required = {item["receipt_sha256"] for item in old_context["checks"].values()}
-    if not assessment["resume_ready"] or not required <= credited:
-        problems = assessment["diagnostics"]
-        if not required <= credited:
+    required_checks = {check for criterion in criteria_by_id(prior).values()
+                       if criterion["gate"] == "hard" for check in criterion["checks"]}
+    required_checks.add(action_check)
+    required = {bindings[check]["receipt_sha256"] for check in required_checks if check in bindings}
+    # The validator checks the handoff's explicit references and their supporting lineage.
+    problems = assessment["diagnostics"]
+    missing = not required <= credited or any(item["code"] == "handoff_unresolved_evidence" for item in problems)
+    if not assessment["resume_ready"] or not assessment["review_ready"] or missing:
+        if missing:
             problems = [*problems, {"code": "handoff_required_evidence_not_current"}]
         return {"status": "blocked", "resume_ready": False, "diagnostics": problems,
                 "history": assessment["history"]}

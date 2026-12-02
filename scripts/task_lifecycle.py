@@ -288,7 +288,7 @@ def run_resume(args, root, fd, store, sources, context, context_pin, contract, p
     selected = selected_records(args.record, info)
     invalid, diagnostics = selected_artifacts(args.artifact, info, selected, old_context)
     refused = inspect_handoff(old_context, prior, old_predecessor, handoff, handoff_pin,
-                              selected, invalid, diagnostics)
+                              selected, invalid, diagnostics, action["check_id"])
     if refused:
         return refused
     result = captured_records(approval, context, context_pin, contract, root, fd, store, sources,
