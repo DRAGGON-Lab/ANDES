@@ -1,6 +1,6 @@
 # Run the offline task lifecycle
 
-`scripts/task_lifecycle.py` uses the [A3.2 project context packet](project-context-contract.md) and writes existing [A3.1 v1 TaskContract records](task-evidence-contract.md). Run it using the locked local environment. The operator independently chooses the project directory and component scope and supplies the exact orientation packet SHA-256, a v1 validation context, and any source inventory. Keep the operator's context and approval separate from the task producer. The CLI performs local comparisons. The operator establishes the authenticity and completeness of the supplied trust inputs.
+`scripts/task_lifecycle.py` uses the [A3.2 project context packet](project-context-contract.md) and writes existing [A3.1 v1 task, observation and handoff records](task-evidence-contract.md). Run it using the locked local environment. The operator independently chooses the project directory and component scope and supplies the exact orientation packet SHA-256, a v1 validation context, and any source inventory. Keep the operator's context and approval separate from the task producer. The CLI performs local comparisons. The operator establishes the authenticity and completeness of the supplied trust inputs.
 
 ## Inputs
 
@@ -62,11 +62,28 @@ Use `verify` with the current project orientation, operator context, and store. 
 
 Verification rechecks the current source and protected input identities, then uses the v1 validator for contract controls, observation bindings, evidence lineage and review independence. The output includes separate review readiness, human acceptance and resume readiness fields, all six quality dimensions, and the history of selected attempts and receipts. A pass without current evidence appears as `not_run` with its recorded status preserved. Historical outcomes, omissions and available exit codes remain inspectable. The command exits 1 for a blocked verification. Both capture and verification use an advisory checkout lock to keep cooperating measurements and current reads from overlapping.
 
+## Hand off and resume one action
+
+Use `handoff` with the source checkout's current orientation, operator context, and frozen contract. Supply `--interrupted-attempt` and `--interrupted-receipt` with the exact v1 measurement records, `--details` with the handoff narrative and references, `--action` with the next measurement, and `--output` with a new destination outside the source tree.
+
+The details file has `summary`, `completed_work`, `changed_artifacts`, `evidence`, `decisions`, `blockers`, `omitted_checks`, `prerequisites`, and `human_gates`. Except for the human-readable summary, those fields keep their v1 handoff shape. The action has `check_id`, `argv`, `executable_sha256`, `scope`, and optional `artifacts` as in capture. The returned v1 handoff binds the three exact interruption and action digests in `next_action.description`. The proposed handoff still needs its operator pin.
+
+The receiving operator supplies these independently.
+
+- The former owner's v1 `--handoff-context`, including the exact `handoff_approval.handoff_sha256` and current selected evidence for work carried forward.
+- A current v1 `--context` for the successor. Its frozen contract uses `supersedes` to pin the former contract, a distinct owner and grant, and `revision_approval` for both exact digests. Protected inputs and source must agree across the transfer.
+- A capture `--approval` bound to the receiving context and checkout. Its measurement fields must match the exact handoff action.
+- The explicitly selected `--record` and `--artifact` values for the former owner's evidence. Supply the original interruption files with `--interrupted-attempt` and `--interrupted-receipt`.
+
+Index the receiving checkout with `orient_project.py index` before invoking `resume`. Supply its new orientation packet and exact pin, the source inventory when applicable, and the project store. A packet from the former physical checkout is stale at intake. Owner conflicts, stale selected evidence, blockers, unresolved prerequisites, human gates and missing approvals block execution.
+
+A successful intake claims the approved handoff once and runs the action under the capture boundary. The fresh v1 attempt points to the original interrupted attempt's exact digest through `resumes`. Check the returned observation outcome, then verify under the successor context with fresh selected evidence. Supply the interrupted attempt as ancestry. Earlier receipts stay historical for the successor contract. A claimed handoff requires a new decision before another action, including when the host records an omission.
+
 ## Verification
 
 ```sh
 UV_CACHE_DIR="$cache" uv sync --offline --locked
-.venv/bin/python -B -m unittest discover -s tests -p test_task_lifecycle.py -v
+.venv/bin/python -B -m unittest discover -s tests -p 'test_task_*.py' -v
 ```
 
 The tests create disposable standalone and Git projects and supply separate synthetic authority. They exercise all levels, freshness, owner and scope conflicts, evidence controls, exact approvals, protected inputs, and preserved predecessor bytes. Run the [Foundation checks](development-workflow.md) at the candidate revision. [Design decision](decisions/ADR-012.md)
