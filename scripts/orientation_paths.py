@@ -174,16 +174,21 @@ def export_new(path, project, raw):
             raise Refusal("export_exists")
         if len(raw) > MAX_INDEX_BYTES:
             raise Refusal("index_size_limit")
-        temporary = ".andes-orientation-" + secrets.token_hex(12)
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=directory)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                    follow_symlinks=False)
-        finally:
-            os.unlink(temporary, dir_fd=directory)
+        publish_new(directory, path.name, raw)
+
+
+def publish_new(directory, name, raw):
+    """Publish a completed file without replacing an existing entry."""
+    temporary = ".andes-record-" + secrets.token_hex(12)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+        os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False)
+    finally:
+        os.unlink(temporary, dir_fd=directory)
 
 
 def nested_repo(fd):

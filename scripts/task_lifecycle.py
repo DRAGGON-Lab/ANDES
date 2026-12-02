@@ -1,0 +1,281 @@
+"""Propose and freeze project-owned ANDES task contracts offline."""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+import os
+from pathlib import Path
+import stat
+
+from orient_project import Diagnostics, SHA, canonical, check_freshness, digest, verify_index
+from orientation_git import git_observation
+from orientation_paths import (
+    MAX_INDEX_BYTES, MAX_SOURCES, Project, Refusal, export_new, external_read, physical_directory,
+    publish_new, read_regular, relative,
+)
+from orientation_records import observe_source
+from resolve_release import parse_json
+from validate_task_evidence import (
+    CurrentValidation, LIFECYCLE, MAX_RECORD_BYTES, RIGOUR, criteria_by_id, structural_errors,
+    task_key,
+)
+
+
+RISK_LEVELS = {
+    "disposable-exploration": "L0",
+    "bounded-engineering": "L1",
+    "consequential-interface": "L2",
+    "central-scientific-claim": "L3",
+    "high-risk": "L3",
+}
+ORIENTATION_CONFLICTS = {
+    "ambiguous_precedence", "conflicting_bound_declaration", "decision_disposition_missing", "diagnostic_limit",
+    "trust_digest_mismatch", "trust_source_unavailable",
+}
+ORIENTATION_CONTROLS = {"bindings": "bindings", "validation_context": "orientation_context"}
+GENERATED_FIELDS = {"schema_version", "kind", "source", "rigour", "supersedes"}
+TASK_FIELDS = LIFECYCLE["$defs"]["task_contract"]["properties"].keys() - GENERATED_FIELDS
+VERSION = "1.0.0"
+
+
+def load_record(raw, kind):
+    value = parse_json(raw, kind)
+    if not isinstance(value, dict) or value.get("kind") != kind or structural_errors(value):
+        raise Refusal("invalid_" + kind)
+    return value
+
+
+def check_inventory(project, raw, expected):
+    if digest(raw) != expected:
+        raise Refusal("source_inventory_pin_mismatch")
+    inventory = parse_json(raw, "source inventory")
+    if not isinstance(inventory, list) or not 1 <= len(inventory) <= MAX_SOURCES:
+        raise Refusal("invalid_source_inventory")
+    previous = ""
+    captured = {}
+    missing = []
+    for entry in inventory:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            raise Refusal("invalid_source_inventory")
+        path = entry["path"]
+        relative(path)
+        if path <= previous:
+            raise Refusal("invalid_source_inventory")
+        previous = path
+        if entry.keys() == {"path", "deleted"} and entry["deleted"] is True:
+            try:
+                project.target(path)
+            except FileNotFoundError:
+                missing.append(path)
+                continue
+            raise Refusal("source_inventory_mismatch")
+        if (entry.keys() != {"path", "sha256"} or not isinstance(entry["sha256"], str)
+                or not SHA.fullmatch(entry["sha256"])):
+            raise Refusal("invalid_source_inventory")
+        try:
+            contents, identity = project.read(path)
+        except (ValueError, OSError):
+            raise Refusal("source_inventory_mismatch") from None
+        if digest(contents) != entry["sha256"]:
+            raise Refusal("source_inventory_mismatch")
+        captured[path] = (contents, identity)
+    for path, observed in project.directories.items():
+        if project.directory_stamp(path) != observed:
+            raise Refusal("source_inventory_mismatch")
+    return captured, missing
+
+
+def check_orientation(args, root, fd, context):
+    info = os.fstat(fd)
+    raw = external_read(args.orientation, info, MAX_INDEX_BYTES)
+    if digest(raw) != args.orientation_sha256:
+        raise Refusal("orientation_pin_mismatch")
+    packet = parse_json(raw, "project orientation")
+    verify_index(packet)
+    index, observations = packet["index"], packet["observations"]
+    if index.get("project_id") != context["project_id"]:
+        raise Refusal("project_id_mismatch")
+    if index["scope"] != args.scope:
+        raise Refusal("orientation_scope_mismatch")
+    report = Diagnostics()
+    captured = check_freshness(root, fd, packet, report)
+    if report.items:
+        raise Refusal("stale_orientation")
+    pins = {
+        key: digest(external_read(path, info, MAX_RECORD_BYTES))
+        for key, argument in ORIENTATION_CONTROLS.items() if (path := getattr(args, argument))
+    }
+    if pins != observations.get("control_sha256", {}):
+        raise Refusal("orientation_control_mismatch")
+
+    if any(item["code"] in ORIENTATION_CONFLICTS for item in index["diagnostics"]):
+        raise Refusal("orientation_authority_conflict")
+
+    expected = context["source"]
+    snapshot = expected.get("snapshot_sha256")
+    if observations.get("caller_snapshot_sha256") != snapshot:
+        raise Refusal("orientation_source_mismatch")
+    git = observations["git"]
+    if snapshot:
+        if not args.source_inventory:
+            raise Refusal("source_inventory_required")
+        project = Project(fd)
+        raw_inventory = external_read(args.source_inventory, info, MAX_RECORD_BYTES)
+        extra, missing = check_inventory(project, raw_inventory, snapshot)
+        if git["kind"] == "git":
+            git = git_observation(fd, root, {**captured, **extra}, missing=missing)
+    elif args.source_inventory:
+        raise Refusal("source_inventory_unpinned")
+    if observe_source(expected, git, snapshot, ()) != "matched":
+        raise Refusal("orientation_source_mismatch")
+
+
+def load_prior(store, context):
+    pin = context["previous_contract_sha256"]
+    if pin is None:
+        return None
+    try:
+        raw, _ = read_regular(store, pin + ".json", MAX_RECORD_BYTES, "record_size_limit")
+    except FileNotFoundError:
+        raise Refusal("unresolved_predecessor") from None
+    if digest(raw) != pin:
+        raise Refusal("predecessor_pin_mismatch")
+    prior = load_record(raw, "task_contract")
+    if task_key(prior) != task_key(context):
+        raise Refusal("predecessor_task_mismatch")
+    return prior
+
+
+def preserve_hard_gates(prior, contract):
+    current = criteria_by_id(contract)
+    for key, item in criteria_by_id(prior).items():
+        if item["gate"] != "hard":
+            continue
+        new = current.get(key)
+        if (not new or new["gate"] != "hard" or new["condition"] != item["condition"]
+                or any(new["checks"].get(check) != value for check, value in item["checks"].items())):
+            raise Refusal("hard_gate_weakened")
+    if prior["human_gate"] and not contract["human_gate"]:
+        raise Refusal("hard_gate_weakened")
+
+
+def compile_contract(facts, context, prior, scope):
+    if not isinstance(facts, dict) or facts.keys() != {"risks", "requested_rigour", "task"}:
+        raise Refusal("invalid_task_facts")
+    risks, requested, task = facts["risks"], facts["requested_rigour"], facts["task"]
+    if (not isinstance(task, dict) or task.keys() - TASK_FIELDS or requested not in RIGOUR
+            or not isinstance(risks, list) or not risks or any(not isinstance(risk, str) for risk in risks)):
+        raise Refusal("invalid_task_facts")
+    if any(risk not in RISK_LEVELS for risk in risks):
+        raise Refusal("unresolved_risk")
+    risk_floor = max((RISK_LEVELS[risk] for risk in risks), key=RIGOUR.index)
+    levels = {"risk_floor": risk_floor, "requested": requested, "caller_minimum": context["minimum_rigour"]}
+    if prior:
+        levels["prior_required"] = prior["rigour"]["required"]
+    required = max(levels.values(), key=RIGOUR.index)
+    routing = {**levels, "required": required, "risks": sorted(set(risks)),
+               "determined_by": [name for name, level in levels.items() if level == required]}
+
+    contract = {**task, "schema_version": VERSION, "kind": "task_contract",
+                "source": context["source"], "rigour": {"requested": requested, "required": required}}
+    if prior:
+        contract["supersedes"] = context["previous_contract_sha256"]
+    if structural_errors(contract):
+        raise Refusal("invalid_task_contract")
+    if task_key(contract) != task_key(context):
+        raise Refusal("task_identity_mismatch")
+    if contract["owner"] != context["owner"]:
+        raise Refusal("owner_mismatch")
+    reviewer = contract.get("reviewer")
+    if reviewer and (reviewer["id"] == contract["owner"]["id"] or reviewer["type"] == "tool"):
+        raise Refusal("reviewer_not_independent")
+    for path in contract["grant"]["scope"]["write_paths"]:
+        relative(path)
+        if scope != "." and path != scope and not path.startswith(scope + "/"):
+            raise Refusal("unauthorized_contract_scope")
+    if prior:
+        preserve_hard_gates(prior, contract)
+    return contract, routing
+
+
+def contract_diagnostics(contract, context, prior, *, propose=False):
+    records = {context["previous_contract_sha256"]: prior} if prior else {}
+    validation = CurrentValidation(context, records)
+    validation.contract(contract)
+    # L0 contracts may freeze for exploration. Current verification still withholds gate credit.
+    deferred = {"exploratory_contract"}
+    if propose:
+        deferred.add("revision_approval_required")
+    return [item for item in validation.errors if item["code"] not in deferred]
+
+
+def run(args, root, fd, store):
+    info = os.fstat(fd)
+    context = load_record(external_read(args.context, info, MAX_RECORD_BYTES), "validation_context")
+    check_orientation(args, root, fd, context)
+    prior = load_prior(store, context)
+    facts = parse_json(external_read(args.facts, info, MAX_RECORD_BYTES), "task facts")
+    contract, routing = compile_contract(facts, context, prior, args.scope)
+    proposing = args.command == "propose"
+    raw = canonical(contract) if proposing else external_read(args.candidate, info, MAX_RECORD_BYTES)
+    pin = digest(raw)
+    if not proposing:
+        if pin != context["contract_sha256"]:
+            raise Refusal("contract_pin_mismatch")
+        if load_record(raw, "task_contract") != contract:
+            raise Refusal("contract_candidate_mismatch")
+    validation_context = {**context, "contract_sha256": pin}
+    errors = contract_diagnostics(contract, validation_context, prior, propose=proposing)
+    if errors:
+        return {"status": "blocked", "diagnostics": errors}
+    if proposing:
+        if len(raw) > MAX_RECORD_BYTES:
+            raise Refusal("record_size_limit")
+        export_new(args.output, info, raw)
+    else:
+        name = pin + ".json"
+        try:
+            publish_new(store, name, raw)
+        except FileExistsError:
+            existing, identity = read_regular(store, name, MAX_RECORD_BYTES, "record_size_limit")
+            if existing != raw or identity["mode"] & 0o077:
+                raise Refusal("frozen_record_conflict") from None
+    return {"status": "proposed" if proposing else "frozen", "contract_sha256": pin, "routing": routing}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command, file_option in (("propose", "--output"), ("freeze", "--candidate")):
+        step = commands.add_parser(command, allow_abbrev=False)
+        for field in ("--project", "--orientation", "--context", "--facts", "--store", file_option):
+            step.add_argument(field, type=Path, required=True)
+        step.add_argument("--orientation-sha256", required=True)
+        step.add_argument("--scope", default=".")
+        for field in ("--source-inventory", "--bindings", "--orientation-context"):
+            step.add_argument(field, type=Path)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    root = args.project.absolute()
+    try:
+        if root == Path("/"):
+            raise Refusal("unsafe_path")
+        with physical_directory(root) as fd, physical_directory(
+                args.store.absolute(), (os.fstat(fd),)) as store:
+            metadata = os.fstat(store)
+            if metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+                raise Refusal("store_not_private")
+            result = run(args, root, fd, store)
+    except (OSError, ValueError, RecursionError) as error:
+        result = {"status": "blocked", "diagnostics": [
+            {"code": error.code if isinstance(error, Refusal) else "unreadable_or_invalid_input"}]}
+    sys.stdout.buffer.write(canonical({"schema_version": VERSION, **result}))
+    return int(result["status"] == "blocked")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

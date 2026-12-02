@@ -99,7 +99,7 @@ def read_head(git_dir):
     return current, head_stamp
 
 
-def git_observation(project, root, admitted):
+def git_observation(project, root, admitted, *, missing=()):
     base = {"head": None, "staged": "unknown", "admitted_sources": "unknown",
             "whole_worktree": "unknown", "source_differences": []}
     if not present(project, ".git"):
@@ -109,7 +109,7 @@ def git_observation(project, root, admitted):
         with descend(project, ".git") as git_dir:
             head, head_stamp = read_head(git_dir)
             try:
-                return observe_index(git_dir, root, admitted, head, head_stamp, base)
+                return observe_index(git_dir, root, admitted, missing, head, head_stamp, base)
             except (OSError, Refusal, ValueError) as error:
                 return {"kind": "git", **base, "head": head.decode() if head else None,
                         "reason": error.code if isinstance(error, Refusal) else "git_metadata_unavailable"}
@@ -156,7 +156,7 @@ def object_store_stamps(objects):
     return found
 
 
-def observe_index(git_dir, root, admitted, head, head_stamp, base):
+def observe_index(git_dir, root, admitted, missing, head, head_stamp, base):
     binary = shutil.which("git", path=GIT_PATH)
     if binary is None:
         raise Refusal("git_unavailable")
@@ -198,7 +198,8 @@ def observe_index(git_dir, root, admitted, head, head_stamp, base):
                 or stamp(os.fstat(objects)) != stamp(os.stat(root / ".git/objects", follow_symlinks=False))
                 or object_store_stamps(objects) != object_layout):
             raise Refusal("git_metadata_changed")
-    differences = []
+    differences = [{"path": path, "reason": "tracked_file_missing"}
+                   for path in missing if os.fsencode(path) in staged]
     for path, (raw, identity) in sorted(admitted.items()):
         entries = staged.get(os.fsencode(path), [])
         if len(entries) != 1 or entries[0][2] != b"0":
