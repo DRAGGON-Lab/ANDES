@@ -313,6 +313,8 @@ class TaskContractLifecycle(unittest.TestCase):
         self.assertEqual(receipt["exit_code"], 0)
         self.assertEqual(json.loads(receipt["method"]), self.approval["argv"])
         self.assertEqual(receipt["environment"]["sha256"], digest(bundle / "environment.json"))
+        environment = json.loads((bundle / "environment.json").read_bytes())
+        self.assertEqual(environment["executable_sha256"], digest(Path(self.approval["argv"][0])))
         self.assertEqual((bundle / "stdout.log").read_bytes(), b"measurement\n")
 
         self.approval["argv"][1] = 'BEGIN { for (i=0; i<100000; i++) printf "x" }'
@@ -333,6 +335,45 @@ class TaskContractLifecycle(unittest.TestCase):
         self.assertEqual(timed_out["outcome"], "timed_out")
         self.assertLess(receipt["exit_code"], 0)
         self.assertEqual(len({report["attempt_id"] for report in (first, failed, timed_out)}), 3)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
+    def test_replaced_executable_cannot_run_under_original_approval(self):
+        executable = self.root / "synthetic-command"
+        replacement = self.root / "synthetic-replacement"
+        executable.write_bytes(Path("/usr/bin/true").read_bytes())
+        replacement.write_bytes(Path("/usr/bin/false").read_bytes())
+        for path in (executable, replacement):
+            path.chmod(0o700)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(path)],
+                           check=True, capture_output=True, timeout=8)
+        replacement_pin = digest(replacement)
+        self.prepare_capture(command=(str(executable),))
+        command = self.capture_argv()
+        shim = """
+import os
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+replacement = sys.argv.pop(1)
+import task_capture
+import task_lifecycle
+launch = task_capture.run_measurement
+def swap(root, argv, seconds, profile):
+    os.replace(replacement, argv[0])
+    return launch(root, argv, seconds, profile)
+task_capture.run_measurement = swap
+sys.exit(task_lifecycle.main())
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", shim, str(CLI.parent),
+                                 str(replacement), *command[3:]], capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(digest(executable), replacement_pin)
+        report = json.loads(result.stdout)
+        bundle = self.store / report["attempt_id"]
+        receipt = json.loads((bundle / "receipt.json").read_bytes())
+        self.assertEqual(report["outcome"], "not_run", receipt)
+        self.assertIn("executable identity", receipt["omission_reason"])
+        self.assertNotIn("environment", receipt)
+        self.assertFalse((bundle / "environment.json").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS host containment")
     def test_command_diagnostics_never_relabel_an_executed_failure(self):
@@ -385,14 +426,23 @@ class TaskContractLifecycle(unittest.TestCase):
         target = self.project / "out/result.txt"
         target.unlink()
         self.packet_pin = self.orient()
-        # The system /bin/ln has multiple links on macOS. Pin a standalone fixture copy.
-        link = self.root / "fixture-ln"
-        link.write_bytes(Path("/bin/ln").read_bytes())
-        link.chmod(0o700)
-        self.approval["argv"] = [str(link), str(sibling), str(target)]
-        self.approval["executable_sha256"] = digest(link)
-        failed, _, _ = self.capture()
-        self.assertEqual(failed["outcome"], "failed")
+        link = Path("/bin/ln")
+        # /bin/ln has multiple links and is excluded by executable intake.
+        # Exercise the same sandbox profile directly to keep the file-link control covered.
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from task_measurement import SANDBOX, ENV, sandbox_profile
+import subprocess
+link, source, target = map(Path, sys.argv[2:])
+policy = sandbox_profile(link, [source], [target])
+sys.exit(subprocess.run([SANDBOX, "-p", policy, str(link), str(source), str(target)],
+                        env=ENV, check=False).returncode)
+"""
+        control = subprocess.run([sys.executable, "-B", "-c", script, str(CLI.parent),
+                                  str(link), str(sibling), str(target)], capture_output=True, timeout=5)
+        self.assertEqual(control.returncode, 1, control.stderr)
         self.assertFalse(target.exists())
         self.assertEqual(sibling.read_text(), "private-canary\n")
 

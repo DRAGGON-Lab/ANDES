@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -100,9 +101,30 @@ def containment_available():
     return probe.returncode == 0
 
 
+def protected_executable(path):
+    """Trust only physical executable names on the running macOS read-only root."""
+    if sys.platform != "darwin" or path.parent not in {Path("/bin"), Path("/usr/bin")}:
+        return False
+    try:
+        device = os.stat("/").st_dev
+        if not os.statvfs("/").f_flag & os.ST_RDONLY:
+            return False
+        for entry in (*path.parents, path):
+            meta = entry.lstat()
+            expected = stat.S_ISREG if entry == path else stat.S_ISDIR
+            if (not expected(meta.st_mode) or meta.st_dev != device or meta.st_uid != 0
+                    or meta.st_mode & 0o022):
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def run_measurement(root, argv, seconds, profile):
     if not containment_available():
         return omitted("The macOS host containment backend is unavailable.")
+    if not protected_executable(Path(argv[0])):
+        return omitted("The approved executable identity requires a physical binary on the read-only macOS system root.")
     state = {"signal": None}
 
     def cancel(signum, _frame):

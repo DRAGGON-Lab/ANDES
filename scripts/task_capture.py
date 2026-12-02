@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from orient_project import canonical, digest
 from orientation_paths import Project, Refusal, external_read, physical_directory, present, publish_new, relative
-from task_measurement import environment, run_measurement, sandbox_profile
+from task_measurement import environment, protected_executable, run_measurement, sandbox_profile
 from validate_task_evidence import (
     LIFECYCLE, criteria_by_id, scope_within, structural_errors, task_key,
 )
@@ -16,6 +16,10 @@ from jsonschema import Draft202012Validator
 MAX_EXECUTABLE_BYTES = 64 * 1024 * 1024
 SCOPE = Draft202012Validator({"$ref": "#/$defs/scope", "$defs": LIFECYCLE["$defs"]})
 IDENTIFIER = Draft202012Validator(LIFECYCLE["$defs"]["id"])
+# Native thin or universal Mach-O encodings. Interpreter scripts have a separate executable identity.
+MACH_O = {bytes.fromhex(magic) for magic in (
+    "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
+)}
 APPROVAL_FIELDS = {"context_sha256", "check_id", "argv", "executable_sha256", "scope", "origin", "checkout"}
 
 
@@ -86,6 +90,8 @@ def run_approval(approval, context_pin, contract, root, root_fd, sources):
             or executable.is_relative_to(root) or not os.access(executable, os.X_OK)):
         raise Refusal("invalid_measurement_executable")
     executable_raw = external_read(executable, os.fstat(root_fd), MAX_EXECUTABLE_BYTES)
+    if protected_executable(executable) and executable_raw[:4] not in MACH_O:
+        raise Refusal("unsupported_measurement_executable_format")
     executable_sha256 = digest(executable_raw)
     if executable_sha256 != approval["executable_sha256"]:
         raise Refusal("measurement_executable_pin_mismatch")
