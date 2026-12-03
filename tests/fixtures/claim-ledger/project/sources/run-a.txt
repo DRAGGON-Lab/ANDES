@@ -1,0 +1,3 @@
+Synthetic observation record A
+Export alpha retained the run identifier and temperature unit.
+Display names were outside the planned field set.

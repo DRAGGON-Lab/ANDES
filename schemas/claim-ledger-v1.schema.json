@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DRAGGON-Lab/ANDES/schemas/claim-ledger-v1.schema.json",
+  "$ref": "#/$defs/ledger",
+  "$defs": {
+    "project_id": {"$ref": "evidence-reference-v1.schema.json#/$defs/project_id"},
+    "reference": {"$ref": "evidence-reference-v1.schema.json"},
+    "id": {"$ref": "evidence-reference-v1.schema.json#/$defs/artifact/properties/id"},
+    "text": {"type": "string", "pattern": "\\S"},
+    "ids": {
+      "type": "array", "uniqueItems": true, "maxItems": 128,
+      "items": {"$ref": "#/$defs/id"}
+    },
+    "citation": {
+      "type": "object",
+      "properties": {
+        "source_id": {"$ref": "#/$defs/id"},
+        "first_line": {"type": "integer", "minimum": 1},
+        "excerpt": {"$ref": "#/$defs/text", "maxLength": 4000}
+      },
+      "required": ["source_id", "first_line", "excerpt"],
+      "additionalProperties": false
+    },
+    "citations": {
+      "type": "array", "uniqueItems": true, "maxItems": 128,
+      "items": {"$ref": "#/$defs/citation"}
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "statement": {"$ref": "#/$defs/text"},
+        "status": {"enum": ["supported", "contested", "unsupported"]},
+        "supporting": {"$ref": "#/$defs/citations"},
+        "contradictory": {"$ref": "#/$defs/citations"},
+        "limitations": {"$ref": "#/$defs/text"}
+      },
+      "required": ["statement", "status", "supporting", "contradictory", "limitations"],
+      "additionalProperties": false
+    },
+    "search": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "narrative"},
+        "method": {"const": "literal_casefold"},
+        "query": {"$ref": "#/$defs/text", "pattern": "^[^\\r\\n]+(?![\\s\\S])", "maxLength": 256},
+        "searched_at": {"type": "string", "format": "date-time"},
+        "corpus": {"$ref": "#/$defs/ids", "minItems": 1},
+        "matches": {"$ref": "#/$defs/ids"},
+        "limitations": {"$ref": "#/$defs/text"}
+      },
+      "required": ["kind", "method", "query", "searched_at", "corpus", "matches", "limitations"],
+      "additionalProperties": false
+    },
+    "ledger": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "claim_ledger"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "sources": {
+          "type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "maxProperties": 128,
+          "additionalProperties": {"$ref": "#/$defs/reference"}
+        },
+        "claims": {
+          "type": "object", "propertyNames": {"$ref": "#/$defs/id"},
+          "minProperties": 1, "maxProperties": 128,
+          "additionalProperties": {"$ref": "#/$defs/claim"}
+        },
+        "searches": {
+          "type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "maxProperties": 128,
+          "additionalProperties": {"$ref": "#/$defs/search"}
+        }
+      },
+      "required": ["schema_version", "kind", "project_id", "sources", "claims", "searches"],
+      "additionalProperties": false
+    },
+    "source_pin": {
+      "type": "object",
+      "properties": {
+        "reference": {"$ref": "#/$defs/reference"},
+        "record_path": {"$ref": "#/$defs/text"},
+        "artifact_path": {"$ref": "#/$defs/text"}
+      },
+      "required": ["reference", "record_path"],
+      "additionalProperties": false
+    },
+    "operator_pins": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": "1.0.0"},
+        "kind": {"const": "claim_ledger_source_pins"},
+        "project_id": {"$ref": "#/$defs/project_id"},
+        "sources": {
+          "type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "maxProperties": 128,
+          "additionalProperties": {"$ref": "#/$defs/source_pin"}
+        }
+      },
+      "required": ["schema_version", "kind", "project_id", "sources"],
+      "additionalProperties": false
+    }
+  }
+}

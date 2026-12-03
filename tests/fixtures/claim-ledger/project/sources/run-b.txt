@@ -1,0 +1,2 @@
+Synthetic observation record B
+Export alpha omitted the temperature unit for this run.

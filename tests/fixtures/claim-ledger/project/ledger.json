@@ -1,0 +1,83 @@
+{
+  "claims": {
+    "alpha.run-a-unit": {
+      "contradictory": [],
+      "limitations": "Limited to a single synthetic run. Run B does not support generalization.",
+      "statement": "Export alpha retained the temperature unit in run A.",
+      "status": "supported",
+      "supporting": [
+        {
+          "excerpt": "Export alpha retained the run identifier and temperature unit.",
+          "first_line": 2,
+          "source_id": "observation-a"
+        }
+      ]
+    }
+  },
+  "kind": "claim_ledger",
+  "project_id": "8355957d-c88a-4c68-8b6c-cae08c1cb165",
+  "schema_version": "1.0.0",
+  "searches": {
+    "unit-mentions": {
+      "corpus": [
+        "observation-a",
+        "observation-b"
+      ],
+      "kind": "narrative",
+      "limitations": "Synthetic intake. Searches two operator-pinned local sources only.",
+      "matches": [
+        "observation-a",
+        "observation-b"
+      ],
+      "method": "literal_casefold",
+      "query": "Temperature Unit",
+      "searched_at": "2026-12-02T00:00:00Z"
+    }
+  },
+  "sources": {
+    "observation-a": {
+      "access": "public",
+      "availability": "available",
+      "evidence_sha256": "0b3836dae8f4da979db3e709d38a5220937a85f6b4de6064c244ce509922d671",
+      "issuer_schema": {
+        "id": "andes.synthetic-source",
+        "version": "1"
+      },
+      "kind": "evidence_reference",
+      "project_id": "875437d5-4838-4bf5-b26b-47dcd97895eb",
+      "provenance": [],
+      "schema_version": "1.0.0"
+    },
+    "observation-b": {
+      "access": "public",
+      "artifact": {
+        "id": "observations",
+        "sha256": "658345852aecc0ebd7676b94c54a3760e08efb01dd913e8691505a604cadb407",
+        "type": "text"
+      },
+      "availability": "available",
+      "evidence_sha256": "2157413b821995c11d8c5d23501987bddac6a0c26df0d484ed1f7d004863a3ab",
+      "issuer_schema": {
+        "id": "andes.synthetic-source",
+        "version": "1"
+      },
+      "kind": "evidence_reference",
+      "project_id": "875437d5-4838-4bf5-b26b-47dcd97895eb",
+      "provenance": [],
+      "schema_version": "1.0.0"
+    },
+    "observation-c": {
+      "access": "public",
+      "availability": "missing",
+      "issuer_schema": {
+        "id": "andes.synthetic-source",
+        "version": "1"
+      },
+      "kind": "evidence_reference",
+      "project_id": "875437d5-4838-4bf5-b26b-47dcd97895eb",
+      "provenance": [],
+      "reason": "The third synthetic run was not supplied.",
+      "schema_version": "1.0.0"
+    }
+  }
+}
