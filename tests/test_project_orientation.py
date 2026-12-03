@@ -585,6 +585,22 @@ class OrientationTest(unittest.TestCase):
         self.assertFalse(blocked["index"]["test_commands"])
         self.assertEqual(snapshot(self.project), before)
 
+    def test_explicit_missing_preferred_makefile_allows_fallback(self):
+        self.write("project-orientation.json", '{"test_targets":["check"]}')
+        fallback = self.write("Makefile", "check:\n")
+        preferred = self.project / "GNUmakefile"
+
+        absent = self.command("index", "--source", "GNUmakefile")["index"]
+        self.assertIn({"code": "source_missing", "path": "GNUmakefile"}, absent["diagnostics"])
+        self.assertEqual([item["command"] for item in absent["test_commands"]], ["make check"])
+        self.assertNotIn("target_observation_unavailable",
+                         {item["code"] for item in absent["diagnostics"]})
+
+        preferred.symlink_to(fallback.name)
+        refused = self.command("index", "--source", "GNUmakefile")["index"]
+        self.assertIn("target_observation_unavailable", {item["code"] for item in refused["diagnostics"]})
+        self.assertFalse(refused["test_commands"])
+
     def test_refused_preferred_makefile_keeps_bound_sibling_scope_unobservable(self):
         self.write("bench/project-orientation.json", '{"test_targets":["check"]}')
         fallback = self.write("docs/makefile", "check:\n")

@@ -40,8 +40,10 @@ commands also come from declared or test-like Make targets and package
 scripts, and from recognized tool configuration such as pytest settings.
 Make metadata follows the default filename order within each directory.
 `GNUmakefile` takes precedence over `makefile`, which takes precedence over
-`Makefile`. If the preferred file is refused, target availability remains
-unobservable for unresolved targets. The reader observes literal targets in
+`Makefile`. An explicitly requested Makefile observed to be absent still emits
+`source_missing` and is skipped in precedence selection. If the preferred
+file is refused, target availability remains unobservable for unresolved
+targets. The reader observes literal targets in
 ordinary rules and `.PHONY` declarations, including multiple targets per line.
 Includes, macro bodies, variable expansions in assignments or prerequisites,
 conditionals, custom recipe prefixes and unsupported rule shapes can leave
