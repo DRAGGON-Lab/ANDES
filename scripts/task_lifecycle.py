@@ -1,9 +1,10 @@
-"""Propose and freeze project-owned ANDES task contracts offline."""
+"""Manage project-owned ANDES task contracts and observations offline."""
 import sys
 
 sys.dont_write_bytecode = True
 
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import stat
@@ -16,6 +17,9 @@ from orientation_paths import (
 )
 from orientation_records import observe_source
 from resolve_release import parse_json
+from task_capture import captured_records, record_observation
+from task_handoff import draft_handoff, inspect_handoff, interruption, transfer_context, validate_action
+from task_verify import selected_artifacts, selected_records, verify
 from validate_task_evidence import (
     CurrentValidation, LIFECYCLE, MAX_RECORD_BYTES, RIGOUR, criteria_by_id, structural_errors,
     task_key,
@@ -117,6 +121,7 @@ def check_orientation(args, root, fd, context):
     if observations.get("caller_snapshot_sha256") != snapshot:
         raise Refusal("orientation_source_mismatch")
     git = observations["git"]
+    extra = {}
     if snapshot:
         if not args.source_inventory:
             raise Refusal("source_inventory_required")
@@ -129,19 +134,24 @@ def check_orientation(args, root, fd, context):
         raise Refusal("source_inventory_unpinned")
     if observe_source(expected, git, snapshot, ()) != "matched":
         raise Refusal("orientation_source_mismatch")
+    return set(captured) | set(extra)
+
+
+def load_frozen(store, pin, role):
+    try:
+        raw, _ = read_regular(store, pin + ".json", MAX_RECORD_BYTES, "record_size_limit")
+    except FileNotFoundError:
+        raise Refusal("unresolved_" + role) from None
+    if digest(raw) != pin:
+        raise Refusal(role + "_pin_mismatch")
+    return load_record(raw, "task_contract")
 
 
 def load_prior(store, context):
     pin = context["previous_contract_sha256"]
     if pin is None:
         return None
-    try:
-        raw, _ = read_regular(store, pin + ".json", MAX_RECORD_BYTES, "record_size_limit")
-    except FileNotFoundError:
-        raise Refusal("unresolved_predecessor") from None
-    if digest(raw) != pin:
-        raise Refusal("predecessor_pin_mismatch")
-    prior = load_record(raw, "task_contract")
+    prior = load_frozen(store, pin, "predecessor")
     if task_key(prior) != task_key(context):
         raise Refusal("predecessor_task_mismatch")
     return prior
@@ -210,11 +220,7 @@ def contract_diagnostics(contract, context, prior, *, propose=False):
     return [item for item in validation.errors if item["code"] not in deferred]
 
 
-def run(args, root, fd, store):
-    info = os.fstat(fd)
-    context = load_record(external_read(args.context, info, MAX_RECORD_BYTES), "validation_context")
-    check_orientation(args, root, fd, context)
-    prior = load_prior(store, context)
+def run_contract(args, info, store, context, prior):
     facts = parse_json(external_read(args.facts, info, MAX_RECORD_BYTES), "task facts")
     contract, routing = compile_contract(facts, context, prior, args.scope)
     proposing = args.command == "propose"
@@ -244,17 +250,120 @@ def run(args, root, fd, store):
     return {"status": "proposed" if proposing else "frozen", "contract_sha256": pin, "routing": routing}
 
 
+def current_contract(store, context, prior, scope):
+    contract = load_frozen(store, context["contract_sha256"], "contract")
+    if task_key(contract) != task_key(context):
+        raise Refusal("task_identity_mismatch")
+    for path in contract["grant"]["scope"]["write_paths"]:
+        relative(path)
+        if scope != "." and path != scope and not path.startswith(scope + "/"):
+            raise Refusal("unauthorized_contract_scope")
+    if prior:
+        preserve_hard_gates(prior, contract)
+    return contract
+
+
+def handoff_inputs(args, info):
+    action_raw = external_read(args.action, info, MAX_RECORD_BYTES)
+    attempt_raw = external_read(args.interrupted_attempt, info, MAX_RECORD_BYTES)
+    receipt_raw = external_read(args.interrupted_receipt, info, MAX_RECORD_BYTES)
+    return (parse_json(action_raw, "handoff action"), digest(action_raw),
+            load_record(attempt_raw, "attempt"), digest(attempt_raw),
+            load_record(receipt_raw, "evidence_receipt"), digest(receipt_raw))
+
+
+def run_resume(args, root, fd, store, sources, context, context_pin, contract, prior):
+    info = os.fstat(fd)
+    raw = external_read(args.handoff, info, MAX_RECORD_BYTES)
+    handoff, handoff_pin = load_record(raw, "handoff"), digest(raw)
+    old_context = load_record(external_read(args.handoff_context, info, MAX_RECORD_BYTES),
+                              "validation_context")
+    transfer_context(handoff, handoff_pin, context, old_context, contract, prior)
+    old_predecessor = load_prior(store, old_context)
+
+    action, action_pin, attempt, attempt_pin, receipt, receipt_pin = handoff_inputs(args, info)
+    interruption(old_context, prior, action, attempt, attempt_pin, receipt)
+    approval = parse_json(external_read(args.approval, info, MAX_RECORD_BYTES), "measurement approval")
+    validate_action(handoff, action, action_pin, attempt_pin, receipt_pin, approval)
+    selected = selected_records(args.record, info)
+    invalid, diagnostics = selected_artifacts(args.artifact, info, selected, old_context)
+    refused = inspect_handoff(old_context, prior, old_predecessor, handoff, handoff_pin,
+                              selected, invalid, diagnostics, action["check_id"])
+    if refused:
+        return refused
+    result = captured_records(approval, context, context_pin, contract, root, fd, store, sources,
+                              resumes=attempt_pin, handoff_pin=handoff_pin)
+    return {**result, "resumes": attempt_pin, "handoff_sha256": handoff_pin}
+
+
+def run(args, root, fd, store):
+    info = os.fstat(fd)
+    context_raw = external_read(args.context, info, MAX_RECORD_BYTES)
+    context = load_record(context_raw, "validation_context")
+    prior = load_prior(store, context)
+    if args.command in {"propose", "freeze"}:
+        check_orientation(args, root, fd, context)
+        return run_contract(args, info, store, context, prior)
+
+    contract = current_contract(store, context, prior, args.scope)
+    if args.command == "verify":
+        selected = selected_records(args.record, info)
+        invalid, diagnostics = selected_artifacts(args.artifact, info, selected, context)
+        source_error = None
+        try:
+            check_orientation(args, root, fd, context)
+        except (OSError, ValueError, RecursionError) as error:
+            source_error = error.code if isinstance(error, Refusal) else "unreadable_or_invalid_source"
+        return verify(context, contract, prior, selected, invalid, diagnostics, source_error)
+
+    sources = check_orientation(args, root, fd, context)
+    errors = contract_diagnostics(contract, context, prior)
+    if errors:
+        return {"status": "blocked", "diagnostics": errors}
+    if args.command == "handoff":
+        details = parse_json(external_read(args.details, info, MAX_RECORD_BYTES), "handoff details")
+        raw = draft_handoff(context, contract, details, *handoff_inputs(args, info))
+        if len(raw) > MAX_RECORD_BYTES:
+            raise Refusal("record_size_limit")
+        export_new(args.output, info, raw)
+        return {"status": "proposed", "handoff_sha256": digest(raw)}
+
+    if args.command == "resume":
+        return run_resume(args, root, fd, store, sources, context, digest(context_raw), contract, prior)
+    if args.command == "capture":
+        approval = parse_json(external_read(args.approval, info, MAX_RECORD_BYTES), "measurement approval")
+        return captured_records(approval, context, digest(context_raw), contract, root, fd, store, sources)
+    attempt_raw = external_read(args.attempt, info, MAX_RECORD_BYTES)
+    receipt_raw = external_read(args.receipt, info, MAX_RECORD_BYTES)
+    attempt = load_record(attempt_raw, "attempt")
+    receipt = load_record(receipt_raw, "evidence_receipt")
+    return record_observation(store, contract, context, attempt, attempt_raw, receipt, receipt_raw, {})
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command, file_option in (("propose", "--output"), ("freeze", "--candidate")):
+    handoff_inputs = ("--action", "--interrupted-attempt", "--interrupted-receipt")
+    required = {
+        "propose": ("--facts", "--output"),
+        "freeze": ("--facts", "--candidate"),
+        "capture": ("--approval",),
+        "record": ("--attempt", "--receipt"),
+        "verify": (),
+        "handoff": ("--details", "--output", *handoff_inputs),
+        "resume": ("--handoff", "--handoff-context", "--approval", *handoff_inputs),
+    }
+    for command, inputs in required.items():
         step = commands.add_parser(command, allow_abbrev=False)
-        for field in ("--project", "--orientation", "--context", "--facts", "--store", file_option):
+        for field in ("--project", "--orientation", "--context", "--store", *inputs):
             step.add_argument(field, type=Path, required=True)
         step.add_argument("--orientation-sha256", required=True)
         step.add_argument("--scope", default=".")
         for field in ("--source-inventory", "--bindings", "--orientation-context"):
             step.add_argument(field, type=Path)
+        if command in {"verify", "resume"}:
+            step.add_argument("--record", action="append", type=Path, default=[])
+            step.add_argument("--artifact", action="append", default=[], metavar="RECEIPT_SHA256:ID=PATH")
     return parser.parse_args()
 
 
@@ -269,6 +378,11 @@ def main():
             metadata = os.fstat(store)
             if metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
                 raise Refusal("store_not_private")
+            try:
+                operation = fcntl.LOCK_EX if args.command in {"capture", "resume"} else fcntl.LOCK_SH
+                fcntl.flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refusal("checkout_busy") from None
             result = run(args, root, fd, store)
     except (OSError, ValueError, RecursionError) as error:
         result = {"status": "blocked", "diagnostics": [

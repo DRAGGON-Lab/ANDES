@@ -127,10 +127,11 @@ def criteria_by_id(contract):
 
 
 class CurrentValidation:
-    def __init__(self, context, records, *, handoff_digests=None):
+    def __init__(self, context, records, *, handoff_digests=None, pending_check=None):
         self.context = context
         self.records = records
         self.handoff_digests = handoff_digests
+        self.pending_check = pending_check
         self.contract_ready = False
         self.errors = []
         self.checks = {}
@@ -264,7 +265,8 @@ class CurrentValidation:
         attempt = self.records.get(receipt["attempt_sha256"], {})
         if (receipt["attempt_sha256"] != expected["attempt_sha256"] or attempt.get("kind") != "attempt"
                 or not bound_to(attempt, context) or attempt["attempt_id"] != receipt["attempt_id"]
-                or attempt["owner"] != context["owner"] or attempt["outcome"] == "not_run"):
+                or attempt["owner"] != context["owner"]
+                or (attempt["outcome"] == "not_run" and receipt["outcome"] != "not_run")):
             self.flag("receipt_wrong_attempt", where)
             return
         if "resumes" in attempt:
@@ -282,6 +284,13 @@ class CurrentValidation:
             self.flag("human_attestation_requires_human", where)
             return
         if receipt["outcome"] == "not_run":
+            # A check may be omitted within an executed multi-check attempt. A
+            # standalone omitted attempt cannot claim that it produced artifacts.
+            if attempt["outcome"] == "not_run" and (
+                receipt["producer"] != expected["producer"] or receipt["outputs"] or expected["outputs"]
+            ):
+                self.flag("invalid_check_omission", where)
+                return
             if criterion["gate"] == "hard":
                 self.flag("required_check_not_passed", where)
             return
@@ -376,7 +385,7 @@ class CurrentValidation:
             expected = expected_checks.get(check_id)
             if expected:
                 self.check_receipt(check_id, criterion, check, expected, contract)
-            elif criterion["gate"] == "hard":
+            elif criterion["gate"] == "hard" and check_id != self.pending_check:
                 self.flag("missing_required_check", f"checks/{check_id}")
 
         self.prune_unresolved_observations()
@@ -422,7 +431,8 @@ class CurrentValidation:
             return
         digest, assessment = candidates[0]
         self.support.add((context["project_id"], digest))
-        hard_dimensions = {dim for criterion, check in self.checks.values() if criterion["gate"] == "hard"
+        hard_dimensions = {dim for check_id, (criterion, check) in self.checks.items()
+                           if criterion["gate"] == "hard" and check_id != self.pending_check
                            for dim in check["dimensions"]}
         for dim, result in sorted(assessment["dimensions"].items()):
             where = f"assessment/{dim}"
