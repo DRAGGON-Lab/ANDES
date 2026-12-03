@@ -18,6 +18,7 @@ from orientation_paths import (
 from orientation_records import observe_source
 from resolve_release import parse_json
 from task_capture import captured_records, record_observation
+from task_handoff import draft_handoff, inspect_handoff, interruption, transfer_context, validate_action
 from task_verify import selected_artifacts, selected_records, verify
 from validate_task_evidence import (
     CurrentValidation, LIFECYCLE, MAX_RECORD_BYTES, RIGOUR, criteria_by_id, structural_errors,
@@ -262,6 +263,39 @@ def current_contract(store, context, prior, scope):
     return contract
 
 
+def handoff_inputs(args, info):
+    action_raw = external_read(args.action, info, MAX_RECORD_BYTES)
+    attempt_raw = external_read(args.interrupted_attempt, info, MAX_RECORD_BYTES)
+    receipt_raw = external_read(args.interrupted_receipt, info, MAX_RECORD_BYTES)
+    return (parse_json(action_raw, "handoff action"), digest(action_raw),
+            load_record(attempt_raw, "attempt"), digest(attempt_raw),
+            load_record(receipt_raw, "evidence_receipt"), digest(receipt_raw))
+
+
+def run_resume(args, root, fd, store, sources, context, context_pin, contract, prior):
+    info = os.fstat(fd)
+    raw = external_read(args.handoff, info, MAX_RECORD_BYTES)
+    handoff, handoff_pin = load_record(raw, "handoff"), digest(raw)
+    old_context = load_record(external_read(args.handoff_context, info, MAX_RECORD_BYTES),
+                              "validation_context")
+    transfer_context(handoff, handoff_pin, context, old_context, contract, prior)
+    old_predecessor = load_prior(store, old_context)
+
+    action, action_pin, attempt, attempt_pin, receipt, receipt_pin = handoff_inputs(args, info)
+    interruption(old_context, prior, action, attempt, attempt_pin, receipt)
+    approval = parse_json(external_read(args.approval, info, MAX_RECORD_BYTES), "measurement approval")
+    validate_action(handoff, action, action_pin, attempt_pin, receipt_pin, approval)
+    selected = selected_records(args.record, info)
+    invalid, diagnostics = selected_artifacts(args.artifact, info, selected, old_context)
+    refused = inspect_handoff(old_context, prior, old_predecessor, handoff, handoff_pin,
+                              selected, invalid, diagnostics, action["check_id"])
+    if refused:
+        return refused
+    result = captured_records(approval, context, context_pin, contract, root, fd, store, sources,
+                              resumes=attempt_pin, handoff_pin=handoff_pin)
+    return {**result, "resumes": attempt_pin, "handoff_sha256": handoff_pin}
+
+
 def run(args, root, fd, store):
     info = os.fstat(fd)
     context_raw = external_read(args.context, info, MAX_RECORD_BYTES)
@@ -286,6 +320,16 @@ def run(args, root, fd, store):
     errors = contract_diagnostics(contract, context, prior)
     if errors:
         return {"status": "blocked", "diagnostics": errors}
+    if args.command == "handoff":
+        details = parse_json(external_read(args.details, info, MAX_RECORD_BYTES), "handoff details")
+        raw = draft_handoff(context, contract, details, *handoff_inputs(args, info))
+        if len(raw) > MAX_RECORD_BYTES:
+            raise Refusal("record_size_limit")
+        export_new(args.output, info, raw)
+        return {"status": "proposed", "handoff_sha256": digest(raw)}
+
+    if args.command == "resume":
+        return run_resume(args, root, fd, store, sources, context, digest(context_raw), contract, prior)
     if args.command == "capture":
         approval = parse_json(external_read(args.approval, info, MAX_RECORD_BYTES), "measurement approval")
         return captured_records(approval, context, digest(context_raw), contract, root, fd, store, sources)
@@ -299,12 +343,15 @@ def run(args, root, fd, store):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
+    handoff_inputs = ("--action", "--interrupted-attempt", "--interrupted-receipt")
     required = {
         "propose": ("--facts", "--output"),
         "freeze": ("--facts", "--candidate"),
         "capture": ("--approval",),
         "record": ("--attempt", "--receipt"),
         "verify": (),
+        "handoff": ("--details", "--output", *handoff_inputs),
+        "resume": ("--handoff", "--handoff-context", "--approval", *handoff_inputs),
     }
     for command, inputs in required.items():
         step = commands.add_parser(command, allow_abbrev=False)
@@ -314,7 +361,7 @@ def parse_args():
         step.add_argument("--scope", default=".")
         for field in ("--source-inventory", "--bindings", "--orientation-context"):
             step.add_argument(field, type=Path)
-        if command == "verify":
+        if command in {"verify", "resume"}:
             step.add_argument("--record", action="append", type=Path, default=[])
             step.add_argument("--artifact", action="append", default=[], metavar="RECEIPT_SHA256:ID=PATH")
     return parser.parse_args()
@@ -332,7 +379,7 @@ def main():
             if metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
                 raise Refusal("store_not_private")
             try:
-                operation = fcntl.LOCK_EX if args.command == "capture" else fcntl.LOCK_SH
+                operation = fcntl.LOCK_EX if args.command in {"capture", "resume"} else fcntl.LOCK_SH
                 fcntl.flock(fd, operation | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Refusal("checkout_busy") from None

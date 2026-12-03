@@ -125,9 +125,18 @@ def binding(context):
     return {key: context[key] for key in ("project_id", "task_id", "contract_sha256", "source", "inputs")}
 
 
-def captured_records(approval, context, context_pin, contract, root, root_fd, store, sources, *, resumes=None):
+def captured_records(approval, context, context_pin, contract, root, root_fd, store, sources, *,
+                     resumes=None, handoff_pin=None):
     criterion, check, profile, executable_pin, argv, seconds, selected = run_approval(
         approval, context_pin, contract, root, root_fd, sources)
+    attempt_id = "attempt-" + uuid4().hex
+    if handoff_pin is not None:
+        claim = {"handoff_sha256": handoff_pin, "contract_sha256": context["contract_sha256"],
+                 "attempt_id": attempt_id, "resumes": resumes}
+        try:
+            publish_new(store, "resume-" + handoff_pin + ".json", canonical(claim))
+        except FileExistsError:
+            raise Refusal("handoff_action_already_claimed") from None
     observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     observation = run_measurement(root, argv, seconds, profile)
     files = {}
@@ -145,7 +154,7 @@ def captured_records(approval, context, context_pin, contract, root, root_fd, st
                     observation.outcome = "partial"
                     observation.reason = "The command completed with incomplete artifact capture."
     attempt = {"kind": "attempt", "schema_version": "1.0.0", **binding(context),
-               "attempt_id": "attempt-" + uuid4().hex, "owner": context["owner"],
+               "attempt_id": attempt_id, "owner": context["owner"],
                "outcome": observation.outcome}
     if resumes is not None:
         attempt["resumes"] = resumes

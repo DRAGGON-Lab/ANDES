@@ -116,7 +116,7 @@ def observation_history(context, selected, invalid_artifacts, invalid_source, cr
     return history
 
 
-def verify(context, contract, prior, selected, invalid_artifacts, diagnostics, source_error):
+def verify(context, contract, prior, selected, invalid_artifacts, diagnostics, source_error, *, pending_check=None):
     records = {pin: record for pin, record in selected.items() if pin not in invalid_artifacts}
     records[context["contract_sha256"]] = contract
     if prior is not None:
@@ -125,7 +125,7 @@ def verify(context, contract, prior, selected, invalid_artifacts, diagnostics, s
     # A failed byte check cannot fall back to an opaque external assertion of the same evidence.
     external = [item for item in context["external_evidence"]
                 if (item["project_id"], item["evidence_sha256"]) not in failed_bindings]
-    validation = CurrentValidation({**context, "external_evidence": external}, records)
+    validation = CurrentValidation({**context, "external_evidence": external}, records, pending_check=pending_check)
     review_ready, human_accepted, resume_ready = validation.validate()
     allow_credit = validation.contract_ready and source_error is None
     if source_error:

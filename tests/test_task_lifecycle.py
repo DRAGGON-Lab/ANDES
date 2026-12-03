@@ -554,7 +554,8 @@ sys.exit(subprocess.run([SANDBOX, "-p", policy, str(link), str(source), str(targ
         attempt.update(current, owner=self.context["owner"])
         attempt_path.write_text(json.dumps(attempt))
         receipt = json.loads((FIXTURES / "l1-check.json").read_bytes())
-        receipt.update(current, attempt_id=attempt["attempt_id"], attempt_sha256=digest(attempt_path))
+        receipt.update(current, attempt_id=attempt["attempt_id"], attempt_sha256=digest(attempt_path),
+                       check_id=check_id, criteria=[check_id + "-criterion"])
         if producer:
             receipt.update(producer=producer, evidence_type="review", purpose="independent_review",
                            check_id=check_id, criteria=[check_id + "-criterion"])
