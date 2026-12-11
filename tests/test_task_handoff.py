@@ -24,6 +24,8 @@ class TransferFixture:
         owner.addCleanup(self.fx.doCleanups)
         self.original = self.fx.project
         self.root = self.fx.root
+        (self.original / "Makefile").write_text("smoke:\n")
+        self.fx.packet_pin = self.orient()
         self.fx.task["criteria"].append({
             "id": "prepare-criterion", "condition": "Record the selected preparation observation.",
             "gate": "soft", "checks": [{"id": "prepare", "purpose": "check", "evidence_type": "measurement",
@@ -49,6 +51,9 @@ class TransferFixture:
         assessment = json.loads(self.selected[5].read_bytes())
         self.reference = assessment["dimensions"]["functional_correctness"]["evidence"][0]
         self.old = deepcopy(self.fx.context)
+
+    def orient(self):
+        return self.fx.orient("--source", "GNUmakefile")
 
     def fake_interruption(self):
         attempt = {key: self.old[key] for key in ("source", "inputs", "contract_sha256", "project_id", "task_id")}
@@ -89,9 +94,10 @@ class TransferFixture:
                                          "provenance": "Synthetic operator approval."}
         self.old_path = write_json(self.root / "prior-authority.json", self.old)
 
+        self.sender_packet = fx.packet.read_bytes()
         fx.project = self.root / "receiving-checkout"
         shutil.copytree(self.original, fx.project)
-        fx.packet_pin = fx.orient()
+        fx.packet_pin = self.orient()
         fx.candidate.unlink()
         fx.context["previous_contract_sha256"] = self.old["contract_sha256"]
         fx.context["owner"] = {"id": "receiving-agent", "type": "agent"}
@@ -180,6 +186,30 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(rc, 1, report)
         self.assertIn(code, {item["code"] for item in report["diagnostics"]})
         self.assertFalse(list(self.handoff.fx.store.glob("resume-*.json")))
+
+    def test_sender_orientation_cannot_claim_the_receivers_action(self):
+        transfer = self.handoff
+        fx = transfer.fx
+        for raw in (transfer.sender_packet, fx.packet.read_bytes()):
+            index = json.loads(raw)["index"]
+            self.assertIn("make smoke", {item["command"] for item in index["test_commands"]})
+            self.assertIn(("source_missing", "GNUmakefile"),
+                          {(item["code"], item.get("path")) for item in index["diagnostics"]})
+
+        # The exact preparation receipt still earns credit when checked against a fresh packet.
+        status, result = transfer.invoke(fx.evidence_cli(
+            "verify", "--context", transfer.old_path, *transfer.selected))
+        self.assertEqual(status, 1, result)
+        self.assertEqual({item["code"] for item in result["diagnostics"]}, {"missing_required_check"})
+        preparation = next(item for item in result["history"] if item["sha256"] == transfer.completed_pin)
+        self.assertTrue(preparation["credit"])
+
+        # Use the true digest of the sender's packet to exercise freshness, rather than pin rejection.
+        store_before = sorted(fx.store.iterdir())
+        fx.packet.write_bytes(transfer.sender_packet)
+        fx.packet_pin = digest(fx.packet)
+        self.refusal("stale_orientation")
+        self.assertEqual(sorted(fx.store.iterdir()), store_before)
 
     def test_owner_and_approval_conflicts_block_before_claim(self):
         transfer = self.handoff
