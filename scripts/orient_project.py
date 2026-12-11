@@ -188,6 +188,7 @@ def explicit_scope(path, scope):
 
 def read_sources(project, locations, records, explicit, bindings, report):
     sources, captured, texts, parsed, origins = [], {}, {}, {}, {}
+    absent_makefiles = set()
     for position, path in enumerate(sorted(locations, key=lambda name: (name not in explicit, name))):
         if len(sources) >= MAX_SOURCES:
             report("source_count_limit", count=len(locations) - position)
@@ -204,6 +205,10 @@ def read_sources(project, locations, records, explicit, bindings, report):
             code = path_error(error, "unsupported_source" if isinstance(error, UnicodeError)
                               else "unreadable_source")
             report(code, path=path)
+            # A missing explicit locator must not shadow an observed Makefile.
+            if (code == "source_missing" and path in explicit and path not in project.entries
+                    and Path(path).name in MAKEFILES):
+                absent_makefiles.add(path)
             continue
         sha = digest(raw)
         record = None
@@ -236,7 +241,7 @@ def read_sources(project, locations, records, explicit, bindings, report):
                 origins[sha] = source
     for path in sorted(bindings.keys() - captured.keys()):
         report("trust_source_unavailable", path=path)
-    return sorted(sources, key=lambda item: item["path"]), captured, texts, parsed, origins
+    return sorted(sources, key=lambda item: item["path"]), captured, texts, parsed, origins, absent_makefiles
 
 
 CONTEXT_RECOMMENDATIONS = {
@@ -311,7 +316,7 @@ def build_index(args, root, fd):
         else:
             locations.setdefault(path, explicit_scope(path, args.scope))
             explicit.add(path)
-    sources, captured, texts, records, origins = read_sources(
+    sources, captured, texts, records, origins, absent_makefiles = read_sources(
         project, locations, set(args.record), explicit, bindings, report)
     applicable = [item for item in sources if within(args.scope, item["scope"])]
     instructions = sorted((item for item in applicable if is_instruction(Path(item["path"]).name)
@@ -319,7 +324,8 @@ def build_index(args, root, fd):
                           key=lambda item: (item["scope"].count("/") + (item["scope"] != "."),
                                             item["path"]))
     authority_diagnostics(applicable, report)
-    commands = static_context(project, applicable, texts, locations, incomplete, refused_makefiles, report)
+    metadata_locations = {path: scope for path, scope in locations.items() if path not in absent_makefiles}
+    commands = static_context(project, applicable, texts, metadata_locations, incomplete, refused_makefiles, report)
     proposals = andes_review(applicable, texts, report)
     git = git_observation(fd, root, captured)
     lifecycle = summarize(records, origins, context, args.project_id, args.snapshot_sha256, git, report)
